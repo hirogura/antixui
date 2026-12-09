@@ -600,6 +600,18 @@ async function upgradeAll() {
   }
 }
 
+
+// antiXアップデータ (ツールバーの「antiX 更新するためのツール」= yad-updater) 実行版。
+// 「アップデート ターミナル」とは別物: こちらは apt lock チェック付きの GUI 手順で、
+// 最終的に apt dist-upgrade (Automatic/Manual 選択) を行う。
+// Webターミナルからは DISPLAY が無いため、ローカル X セッション (:0) を明示して起動する。
+// X セッションが無い環境 (リモートのみ等) では、その旨を表示して終了する。
+function runAntixUpdater() {
+  if (!confirm('antiXアップデータ (yad-updater) を実行しますか？\n\nツールバーの「antiX 更新するためのツール」と同じ GUI アップデータです。\n・apt 更新確認後、更新があれば Automatic / Manual を選択\n・Automatic は apt dist-upgrade をデフォルト回答で自動実行\n\nローカル画面 (Xセッション) 上にダイアログが表示されます。\nリモートのみで操作している場合は画面が見えないため、その場合は「アップデート ターミナル」を使ってください。')) return;
+  const cmd = "if [ ! -x /usr/local/bin/yad-updater ]; then echo 'yad-updater (/usr/local/bin/yad-updater) が見つかりません。この環境では antiXアップデータを利用できません。'; elif [ -e /tmp/.X11-unix/X0 ]; then DISPLAY=:0 XAUTHORITY=\"$HOME/.Xauthority\" /usr/local/bin/yad-updater; else echo 'Xセッション (/tmp/.X11-unix/X0) が無いため GUI の antiXアップデータは実行できません。「アップデート ターミナル」か手動 (sudo apt update && sudo apt dist-upgrade) を実行してください。'; fi";
+  sendToTerminal(cmd, 'antiXアップデータ (yad-updater) をターミナルで実行します');
+}
+
 // アップデート ターミナル実行版: Cachy-UIの「Cachy-Update ターミナル」と同等。
 // backendのupgradeAllと同フロー (apt update → dpkg修復 → 依存関係修復 → apt upgrade) を
 // ターミナルで実行し、進捗をその場で確認できるようにする。

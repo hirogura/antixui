@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.5.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.6.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
@@ -17,7 +17,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 |------|------|
 | ダッシュボード | CPU使用率・温度・メモリ・ディスク使用率・ネットワーク通信量・システム情報（ホスト名/OS/カーネル/稼働時間など）・トッププロセスを表示 |
 | サービス管理 | runitサービス (`/etc/service`, `/etc/sv`) と sysvinit スクリプトの一覧表示、起動・停止・再起動・有効/無効化・ステータス確認 |
-| パッケージ管理 | aptアップデート確認・一括更新・個別更新・依存関係の修復・apt/dpkgロック解除・強制一括更新・不要パッケージ削除 |
+| パッケージ管理 | aptアップデート確認・一括更新・個別更新・依存関係の修復・apt/dpkgロック解除・強制一括更新・不要パッケージ削除。antiX標準の GUI アップデータ (yad-updater、dist-upgrade) を「アップデート ターミナル」(apt upgrade) とは別ボタンで実行可能 |
 | 公開ポート | TCP/UDPでリッスン中のサービス検出と LAN 到達性表示 (UFW / Tailscale 反映) |
 | ターミナル | ブラウザ上のWebターミナル（ユーザーアカウントで `~` に接続）。セッション保持でブラウザを閉じても処理継続 |
 | Wi-Fi管理 | ConnMan 経由で周囲のWi-Fiスキャン・接続（パスワード入力・D-Busエージェント）・切断・保存設定の削除・Wi-Fi機能の有効/無効切替 |

@@ -46,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.5.0")
+app = FastAPI(title="antiX-UI", version="1.6.0")
 
 
 @app.middleware("http")
