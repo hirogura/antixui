@@ -17,6 +17,7 @@ import os
 import pty
 import pwd
 import re
+import shutil
 import select
 import shlex
 import signal
@@ -45,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.4.0")
+app = FastAPI(title="antiX-UI", version="1.5.0")
 
 
 @app.middleware("http")
@@ -5055,6 +5056,190 @@ async def ventoyui_install():
         msg += f" 「起動」ボタンで開けます ({url})"
     detail = "\n".join(l for l in logs if l).strip()[-2000:]
     return {"success": True, "message": msg, "url": url, "output": detail}
+
+
+# ============================================================
+# 8.5b Webアプリ: OpenCode Desktop のペアリングリンク / パスワード
+# ============================================================
+# antiX での導入は記事 (https://hirogura.com/post/75470) の手順に沿い、
+# runit サービス (/etc/service/opencode) + Tailscale Serve (HTTPS:3379)
+# で公開する。インストール自体はターミナルから同梱手順で実行する。
+# ここでは状態参照 (ユーザー解決 / URL / パスワード / ペアリンク発行 /
+# サービス再起動) だけを扱う。秘密情報はログに出さず UI にだけ返す。
+OPENCODE_DESKTOP_SERVE_PORT = 3379
+
+
+def _as_user_cmd(username: str, cmd: str) -> str:
+    """プライマリユーザーとしてコマンドを実行する文字列を作る。
+
+    antiX-UI 自体はプライマリユーザーで起動するため通常はそのまま実行し、
+    root で起動している環境でのみ sudo -u へ切り替える。
+    """
+    if IS_ROOT:
+        return f"sudo -u {shlex.quote(username)} {cmd}"
+    return cmd
+
+
+@app.get("/api/opencode-desktop/user")
+async def opencode_desktop_user():
+    """OpenCode サービスを起動すべきプライマリユーザーを返す。
+
+    root で起動すると 49374 を root が占有し、ユーザーの OpenCode Desktop が
+    接続できなくなる (「このサーバーにアクセスできません」) ため、
+    インストール側では必ずここで解決したユーザーを使う。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"success": False, "message": f"ユーザー {username} が見つかりません。"}
+    if username == "root" or uid < 1000:
+        return {"success": False,
+                "message": "ログインユーザーを特定できませんでした。root で起動しないためインストールを中止します。"}
+    runtime = f"/run/user/{uid}"
+    return {"success": True, "username": username, "home": home, "uid": uid,
+            "runtime_dir": runtime if os.path.isdir(runtime) else ""}
+
+
+def _opencode_bin() -> str:
+    """service / pair に対応する opencode を解決して返す。
+
+    antiX では公式インストーラ導入先 (~/.opencode/bin/opencode) を優先し、
+    次に /usr/bin/opencode、最後に PATH 上の opencode を使う。
+    service サブコマンドが使えるものだけを採用する。
+    """
+    _username, _home, _shell = get_primary_user()
+    candidates = [os.path.join(_home, ".opencode", "bin", "opencode"), "/usr/bin/opencode"]
+    found = shutil.which("opencode")
+    if found and found not in candidates:
+        candidates.append(found)
+    for candidate in candidates:
+        if not os.access(candidate, os.X_OK):
+            continue
+        try:
+            probe = subprocess.run(
+                [candidate, "service", "--help"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return shlex.quote(candidate)
+    return "opencode"
+
+
+@app.post("/api/opencode-desktop/pair")
+async def opencode_desktop_pair():
+    """Web UI サインイン用のペアリングリンクを発行する (1回限り・5分で失効)。"""
+    username, home, _shell = get_primary_user()
+    base = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
+    if not base:
+        return {"success": False,
+                "message": "Tailscale のホスト名を取得できませんでした。Tailscale の接続を確認してください。"}
+    base = base.rstrip("/")
+    opencode = _opencode_bin()
+    r = await run_cmd(
+        _as_user_cmd(username, f"{opencode} pair --url {shlex.quote(base)}"),
+        timeout=30, extra_env={"HOME": home},
+    )
+    combined = ((r["stdout"] or "") + "\n" + (r["stderr"] or "")).strip()
+    urls = re.findall(r"https?://[^\s'\"<>]+", combined)
+    if r["returncode"] == 0 and urls:
+        # トークン付きリンクはベース URL より長いため、最長のものを採用する。
+        link = max(urls, key=len).rstrip(".,;)")
+        return {"success": True, "link": link}
+    return {"success": False, "message": combined[-500:] or "ペアリングリンクを取得できませんでした"}
+
+
+@app.get("/api/opencode-desktop/password")
+async def opencode_desktop_password():
+    """service.json に保存された自動生成パスワードを返す。"""
+    username, home, _shell = get_primary_user()
+    path = os.path.join(home, ".config", "opencode", "service.json")
+    r = await run_cmd(_as_user_cmd(username, f"cat {shlex.quote(path)}"),
+                      timeout=10, extra_env={"HOME": home})
+    if r["returncode"] != 0:
+        return {"success": False,
+                "message": "service.json が見つかりません。OpenCode Desktop をインストールしてサービスを起動してください。"}
+    try:
+        password = json.loads(r["stdout"])["password"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return {"success": False, "message": "service.json からパスワードを取得できませんでした。"}
+    if not isinstance(password, str) or not password:
+        return {"success": False, "message": "パスワードが設定されていません。"}
+    return {"success": True, "password": password}
+
+
+@app.get("/api/opencode-desktop/url")
+async def opencode_desktop_url():
+    """Tailscale Serve 経由の OpenCode Web UI URL を返す。"""
+    # Serve が未設定のときに URL だけ返すと、ブラウザで
+    # 「このサーバーにアクセスできません」になって原因が分からない。
+    ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
+    try:
+        cfg = json.loads(ts["stdout"])
+        tcp = (cfg.get("TCP") or {}).get(str(OPENCODE_DESKTOP_SERVE_PORT))
+        web = any(f":{OPENCODE_DESKTOP_SERVE_PORT}" in name
+                  for name in (cfg.get("Web") or {}))
+        if not tcp and not web:
+            return {"success": False,
+                    "message": f"Tailscale Serve の {OPENCODE_DESKTOP_SERVE_PORT} 番が設定されていません。"
+                               "「OpenCode Desktopをインストール」を再実行してください。"}
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        pass  # 設定を読めない場合はホスト名から URL を返す (従来動作)
+
+    url = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
+    if not url:
+        return {"success": False,
+                "message": "Tailscale のホスト名を取得できませんでした。Tailscale の接続を確認してください。"}
+    return {"success": True, "url": url}
+
+
+@app.post("/api/opencode-desktop/restart")
+async def opencode_desktop_restart():
+    """OpenCode のバックグラウンドサービスを再起動する。"""
+    username, home, _shell = get_primary_user()
+    # antiX では root runit サービス (/etc/service/opencode) が管理する想定。
+    # ある場合はそちらを再起動し、無い環境では CLI の service restart を使う。
+    if os.path.lexists("/etc/service/opencode"):
+        r = await run_cmd(
+            f"{_sudo('env SVDIR=' + RUNIT_SERVICE_DIR + ' sv')} restart opencode", timeout=60)
+        output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
+        if r["returncode"] != 0:
+            return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。"}
+        return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
+    opencode = _opencode_bin()
+    r = await run_cmd(_as_user_cmd(username, f"{opencode} service restart"),
+                      timeout=60, extra_env={"HOME": home})
+    output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
+    if r["returncode"] != 0:
+        return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。"}
+    return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
+
+
+@app.post("/api/opencode-desktop/headless-script")
+async def opencode_headless_script():
+    """ヘッドレスブラウザの設定スクリプトを /tmp/opencode へ配置する。
+
+    バックエンドがリポジトリのファイルを読み、実行ユーザーの所有物として置く。
+    """
+    username, _home, _shell = get_primary_user()
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "headless_browser.py")
+    dest_dir = "/tmp/opencode"
+    dest = os.path.join(dest_dir, "headless_browser.py")
+    try:
+        with open(src, "r", encoding="utf-8") as f:
+            content = f.read()
+        os.makedirs(dest_dir, exist_ok=True)
+        with open(dest, "w", encoding="utf-8") as f:
+            f.write(content)
+        pw = pwd.getpwnam(username)
+        os.chown(dest, pw.pw_uid, pw.pw_gid)
+        os.chmod(dest, 0o644)
+    except (OSError, KeyError) as e:
+        return {"success": False, "message": f"設定スクリプトを配置できませんでした: {e}"}
+    return {"success": True, "path": dest}
+
 
 # --- 8.6 ノートPC 蓋閉じでもスリープしない設定 (antiX: acpid) ---
 # antiX では systemd-logind が無いため、acpi-support の /etc/default/acpi-support

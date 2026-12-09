@@ -3903,6 +3903,258 @@ async function openVentoyUI() {
   }
 }
 
+
+// --- Webアプリ: OpenCode Desktop ---
+// antiX では公式インストーラ (opencode.ai/v2) で CLI を導入し、
+// 記事の手順どおり root runit サービス + 権限降下で永続化する。
+// Tailscale Serve の HTTPS:3379 でテールネット内のみ公開する。
+// 既に 49374 が待ち受けていたらそのサービスそのものを使う
+// (runit 側はポートが空くまで待ってから引き継ぐ)。
+async function installOpenCodeDesktop() {
+  // 実行ユーザーとホームはバックエンドの get_primary_user() に合わせる。
+  let principal;
+  try {
+    const resp = await fetch('/api/opencode-desktop/user');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || 'プライマリユーザーを取得できませんでした');
+    principal = data;
+  } catch (e) {
+    showOpenCodeError(`プライマリユーザーの取得に失敗しました: ${e.message}`);
+    return;
+  }
+  // スクリプトへ埋め込むため、ユーザー名とホームは安全な文字だけ許可する。
+  if (!/^[A-Za-z0-9._-]+$/.test(principal.username)
+      || !/^\/[A-Za-z0-9._\/-]+$/.test(principal.home)
+      || (principal.runtime_dir && !/^\/run\/user\/[0-9]+$/.test(principal.runtime_dir))
+      || !Number.isInteger(principal.uid) || principal.uid < 1000) {
+    showOpenCodeError(`プライマリユーザーの情報が想定外です: ${principal.username} ${principal.home}`);
+    return;
+  }
+
+  if (!confirm('OpenCode Desktopをインストールしますか？\n\n'
+      + '・OpenCode CLI (v2) が無い場合は公式インストーラで導入します\n'
+      + `・runit サービスとして登録し、必ずログインユーザー (${principal.username}) で起動します\n`
+      + '・Tailscale Serve で HTTPS の 3379 番をローカルの 49374 へプロキシします (テールネットのみ公開)\n'
+      + '処理はターミナルで実行されます。')) return;
+
+  const U = principal.username;
+  const H = principal.home;
+  const UID = principal.uid;
+  // 記事 (https://hirogura.com/post/75470 の OpenCode desktop 節) の run スクリプトと同内容
+  const runScript = [
+    '#!/bin/sh',
+    `export HOME=${H}`,
+    'export PATH="$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
+    `if [ -d /run/user/${UID} ]; then`,
+    `export XDG_RUNTIME_DIR=/run/user/${UID}`,
+    'fi',
+    `BIN=${H}/.opencode/bin/opencode`,
+    '# If an unmanaged background service (started by a CLI client) already owns',
+    '# 49374, wait for the port to become free, then take over supervision.',
+    "while ss -ltn 2>/dev/null | grep -q ':49374'; do",
+    'sleep 2',
+    'done',
+    `exec setpriv --reuid=${U} --regid=${U} --clear-groups "$BIN" serve --service`,
+  ].join('\n');
+  const runPath = '/tmp/opencode-runit-src/opencode/run';
+  const logRunPath = '/tmp/opencode-runit-src/opencode/log/run';
+  const writeRunCmd = "mkdir -p /tmp/opencode-runit-src/opencode/log/main && printf '%s\\n' "
+    + runScript.split('\n').map(l => `'${l.replace(/'/g, `'\\''`)}'`).join(' ')
+    + ` > ${runPath}`;
+  const writeLogCmd = `printf '%s\\n' '#!/bin/sh' 'exec svlogd -tt ./main' > ${logRunPath}`;
+  const serviceCmd = [
+    'export PATH="$HOME/.opencode/bin:$PATH"',
+    'command -v opencode >/dev/null 2>&1 || curl -fsSL https://opencode.ai/v2/install | bash',
+    'export PATH="$HOME/.opencode/bin:$PATH"',
+    'opencode --version || true',
+    `sudo tailscale set --operator=${U} || true`,
+    writeRunCmd,
+    writeLogCmd,
+    `chmod +x ${runPath} ${logRunPath}`,
+    'sudo rm -rf /etc/sv/opencode',
+    'sudo cp -r /tmp/opencode-runit-src/opencode /etc/sv/opencode',
+    'sudo ln -sfn /etc/sv/opencode /etc/service/opencode',
+    'if ss -ltn "sport = :49374" 2>/dev/null | grep -q ":49374"; then echo "ポート 49374 は既に待ち受け中です。既存のサービスを利用します (runit 側はポートが空くと引き継ぎます)。" && sudo env SVDIR=/etc/service sv start opencode || true; else sudo env SVDIR=/etc/service sv restart opencode; fi',
+    'sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374',
+    'sudo tailscale serve status',
+  ].join('\n') + '\n';
+
+  await sendToTerminal(
+    serviceCmd,
+    'OpenCode Desktop のインストールをターミナルで実行します。完了まで待ってください。'
+  );
+}
+
+// --- Webアプリ: ヘッドレスブラウザ (Playwright + Chromium) のインストール ---
+async function installOpenCodeHeadlessBrowser() {
+  if (!confirm('ヘッドレスブラウザをインストールしますか？\n\n'
+      + '/tmp/opencode/venv に Playwright と Chromium を導入し、user_agent / locale=ja-JP の設定スクリプトを配置します。\n'
+      + '処理はターミナルで実行されます。')) return;
+
+  // 設定スクリプトはバックエンドに配置させ、実行ユーザーの所有物として置く。
+  try {
+    const resp = await fetch('/api/opencode-desktop/headless-script', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || '設定スクリプトの配置に失敗しました');
+  } catch (e) {
+    showOpenCodeError(`設定スクリプトの配置に失敗しました: ${e.message}`);
+    return;
+  }
+
+  const installCmd = [
+    'mkdir -p /tmp/opencode',
+    'python3 -m venv /tmp/opencode/venv',
+    '/tmp/opencode/venv/bin/pip install --quiet playwright',
+    '/tmp/opencode/venv/bin/playwright install chromium',
+  ].join(' && ') + '\n';
+
+  await sendToTerminal(
+    installCmd,
+    'ヘッドレスブラウザのインストールをターミナルで実行します。完了まで待ってください。'
+  );
+}
+
+// --- Webアプリ: OpenCode Desktop を開く / サービスを再起動 ---
+async function openOpenCodeDesktop() {
+  try {
+    const resp = await fetch('/api/opencode-desktop/url');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || 'URLを取得できませんでした');
+    window.open(data.url, '_blank');
+  } catch (e) {
+    showOpenCodeError(`URLの取得に失敗しました: ${e.message}`);
+  }
+}
+
+async function restartOpenCodeDesktop() {
+  const el = document.getElementById('opencode-desktop-info');
+  if (el) {
+    el.className = 'status-msg show info';
+    el.textContent = 'OpenCodeサービスを再起動しています...';
+  }
+  try {
+    const resp = await fetch('/api/opencode-desktop/restart', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || '再起動に失敗しました');
+    if (el) {
+      el.className = 'status-msg show success';
+      el.textContent = data.message || 'OpenCodeサービスを再起動しました。';
+    }
+  } catch (e) {
+    showOpenCodeError(`OpenCodeサービスの再起動に失敗しました: ${e.message}`);
+  }
+}
+
+// --- Webアプリ: OpenCode Desktop のペアリングリンク / パスワード表示 ---
+// 表示中の値のうち、「コピー」ボタンを出したものだけを保持する (秘密情報は残さない)。
+let opencodeInfoCopyValue = null;
+
+function showOpenCodeInfo(label, value, note, copyable = false) {
+  const el = document.getElementById('opencode-desktop-info');
+  if (!el) return;
+  opencodeInfoCopyValue = copyable ? value : null;
+  el.className = 'status-msg show info';
+  // ワンタイムリンクはクリックで消費されないよう <a> にせず文字として表示する。
+  const valueHtml = copyable
+    ? '<div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">'
+      + `<code style="user-select:all;">${escapeHtml(value)}</code>`
+      + '<button type="button" class="btn btn-sm btn-secondary" id="btn-opencode-info-copy" '
+      + 'onclick="copyOpenCodeInfo()">コピー</button>'
+      + '</div>'
+    : `<code style="user-select:all;">${escapeHtml(value)}</code>`;
+  el.innerHTML = `<strong>${escapeHtml(label)}</strong><br>`
+    + valueHtml
+    + (note ? `<br><span class="muted">${escapeHtml(note)}</span>` : '');
+}
+
+async function copyOpenCodeInfo() {
+  const value = opencodeInfoCopyValue;
+  if (!value) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      // HTTP ページや古いブラウザ向けのフォールバック。
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (!ok) throw new Error('クリップボードへのコピーが拒否されました');
+    }
+    const btn = document.getElementById('btn-opencode-info-copy');
+    if (btn) {
+      btn.textContent = 'コピーしました';
+      setTimeout(() => { btn.textContent = 'コピー'; }, 1500);
+    }
+  } catch (e) {
+    const btn = document.getElementById('btn-opencode-info-copy');
+    if (btn) btn.textContent = `コピー失敗: ${e.message}`;
+  }
+}
+
+function hideOpenCodeInfo() {
+  opencodeInfoCopyValue = null;
+  const el = document.getElementById('opencode-desktop-info');
+  if (el) {
+    el.className = 'status-msg';
+    el.textContent = '';
+  }
+}
+
+function showOpenCodeError(msg) {
+  opencodeInfoCopyValue = null;
+  const el = document.getElementById('opencode-desktop-info');
+  if (el) {
+    el.className = 'status-msg show error';
+    el.textContent = msg;
+  }
+}
+
+async function showOpenCodePairLink() {
+  const el = document.getElementById('opencode-desktop-info');
+  if (el) {
+    el.className = 'status-msg show info';
+    el.textContent = 'ペアリングリンクを発行しています...';
+  }
+  try {
+    const resp = await fetch('/api/opencode-desktop/pair', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || 'ペアリングリンクを取得できませんでした');
+    // ワンタイムリンクなのでクリックで消費されないよう文字として表示する。
+    showOpenCodeInfo('Pairing link (1回限り・5分で失効)', data.link,
+                     'このリンクをブラウザで開くとサインインできます。', true);
+  } catch (e) {
+    showOpenCodeError(`ペアリングリンクの取得に失敗しました: ${e.message}`);
+  }
+}
+
+async function showOpenCodePassword() {
+  const el = document.getElementById('opencode-desktop-info');
+  if (el) {
+    el.className = 'status-msg show info';
+    el.textContent = 'パスワードを確認しています...';
+  }
+  try {
+    const resp = await fetch('/api/opencode-desktop/password');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || 'パスワードを取得できませんでした');
+    showOpenCodeInfo('Basic認証パスワード (ユーザー名: opencode)', data.password,
+                     '秘密情報です。画面から離れる際は「非表示」を押してください。');
+  } catch (e) {
+    showOpenCodeError(`パスワードの取得に失敗しました: ${e.message}`);
+  }
+}
+
 // --- 設定: ノートPCで画面を閉じてもスリープしない (antiX/acpid) ---
 async function loadLidSwitch() {
   const badgeEl = document.getElementById('lid-switch-badge');
