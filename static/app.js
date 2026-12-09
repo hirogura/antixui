@@ -1359,35 +1359,55 @@ async function loadIsoStatus() {
     } else if (d.iso_mounted) {
       lines.push(`<span class="muted">/iso 内に ISO ファイルは見つかりません。</span>`);
     }
-    const cz = d.clonezilla_isos && d.clonezilla_isos.length
-      ? `検出済み (${escapeHtml(d.clonezilla_isos[0].name)}${d.clonezilla_isos.length > 1 ? ' 他 ' + (d.clonezilla_isos.length - 1) + ' 件' : ''})`
-      : 'ISO なし';
-    lines.push(`<span style="font-weight:600;">Clonezilla:</span> ${escapeHtml(cz)} / 手動起動エントリ: ${d.manual_entry_registered ? '登録済み' : '未登録'} / 自動バックアップ用エントリ: ${d.backup_entry_registered ? '登録済み' : '未登録'} / ヘルパー (clonezilla-backup/restore): ${d.helpers && d.helpers.backup ? '設置済み' : '未設置'} / デスクトップ shortcuts: ${d.desktop_shortcuts && d.desktop_shortcuts.backup ? 'あり' : 'なし'} / GRUB_DEFAULT: <code>${escapeHtml(d.grub_default || '-')}</code>`);
     el.innerHTML = lines.map(l => `<div style="margin-bottom:0.3rem;">${l}</div>`).join('');
 
     const reserveBtn = document.getElementById('btn-iso-reserve');
     const reserveDryBtn = document.getElementById('btn-iso-reserve-dry');
-    const setupBtn = document.getElementById('btn-iso-setup');
-    const latestBtn = document.getElementById('btn-iso-latest');
-    const uninstallBtn = document.getElementById('btn-iso-uninstall');
-    const showBtn = document.getElementById('btn-iso-show');
-    const bundledOk = d.bundled && d.bundled.reserve && d.bundled.clonezilla_setup;
+    const bundledOk = d.bundled && d.bundled.reserve;
     const reserveDisabled = !bundledOk || d.iso_mounted || d.reserve_job_pending;
     if (reserveBtn) reserveBtn.disabled = reserveDisabled;
     if (reserveDryBtn) reserveDryBtn.disabled = !bundledOk || d.iso_mounted || d.reserve_job_pending;
-    const czDisabled = !bundledOk || !d.iso_mounted;
-    if (setupBtn) setupBtn.disabled = czDisabled;
-    if (latestBtn) latestBtn.disabled = czDisabled;
-    if (uninstallBtn) uninstallBtn.disabled = czDisabled;
-    if (showBtn) showBtn.disabled = !bundledOk;
   } catch (e) {
     el.innerHTML = `<span class="muted">/iso 状態取得エラー: ${escapeHtml(e.message)}</span>`;
   }
 }
 
+
+// --- Clonezilla セットアップ状態 (バックアップ/復元タブ) ---
+async function loadClonezillaSetupStatus() {
+  const el = document.getElementById('clonezilla-setup-status');
+  if (!el) return;
+  try {
+    const resp = await fetch('/api/iso/status');
+    const d = await resp.json();
+    const lines = [];
+    if (!d.iso_mounted) {
+      lines.push(`<span class="text-warn">/iso 未マウント。</span> <span class="muted">「GRUB編集」タブの「/iso 状態」カードから ISO 用パーティションを作成してください。</span>`);
+    } else if (d.clonezilla_present) {
+      const names = (d.clonezilla_isos || []).map(f => escapeHtml(f.name)).join('<br>');
+      lines.push(`<span class="text-success">Clonezilla ISO 検出済み:</span><br>${names}`);
+    } else {
+      lines.push(`<span class="text-warn">Clonezilla ISO が見つかりません。</span> <span class="muted">上の「Clonezilla ISOダウンロード」から取得するか、「最新版ISOを取得してセットアップ」を使ってください。</span>`);
+    }
+    lines.push(`<span style="font-weight:600;">手動起動エントリ:</span> ${d.manual_entry_registered ? '登録済み' : '未登録'} / <span style="font-weight:600;">自動バックアップ用エントリ (この画面のバックアップ実行時):</span> ${d.backup_entry_registered ? '登録済み' : '未登録'} / <span style="font-weight:600;">ヘルパー (clonezilla-backup/restore):</span> ${d.helpers && d.helpers.backup ? '設置済み' : '未設置'} / <span style="font-weight:600;">デスクトップショートカット:</span> ${d.desktop_shortcuts && d.desktop_shortcuts.backup ? 'あり' : 'なし'} / <span style="font-weight:600;">GRUB_DEFAULT:</span> <code>${escapeHtml(d.grub_default || '-')}</code>`);
+    el.innerHTML = lines.map(l => `<div style="margin-bottom:0.3rem;">${l}</div>`).join('');
+
+    const bundledOk = d.bundled && d.bundled.clonezilla_setup;
+    const disabled = !bundledOk || !d.iso_mounted;
+    ['btn-czsetup-setup', 'btn-czsetup-latest', 'btn-czsetup-uninstall'].forEach(id => {
+      const b = document.getElementById(id);
+      if (b) b.disabled = disabled;
+    });
+    const showBtn = document.getElementById('btn-czsetup-show');
+    if (showBtn) showBtn.disabled = !bundledOk;
+  } catch (e) {
+    el.innerHTML = `<span class="muted">Clonezilla セットアップ状態取得エラー: ${escapeHtml(e.message)}</span>`;
+  }
+}
+
 function sendIsoToolCommand(kind) {
   const base = '$HOME/workspace/antixui/antixui-main/iso-tools';
-  const statusEl = document.getElementById('iso-status-msg');
+  const statusEl = document.getElementById(currentTab === 'backup' ? 'clonezilla-setup-msg' : 'iso-status-msg');
   const showErr = (msg) => {
     if (statusEl) { statusEl.className = 'status-msg show error'; statusEl.textContent = msg; }
     showStatus(msg, 'error');
@@ -2771,6 +2791,7 @@ function syncCzDownloadStatus() {
 }
 
 async function loadBackupPage() {
+  loadClonezillaSetupStatus();
   loadBackupStatus();
   loadBackupPartitions();
   loadClonezillaVersions();
