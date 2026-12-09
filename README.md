@@ -7,8 +7,8 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 - サービス管理は systemd ではなく **runit** (`/etc/sv` 定義 + `/etc/service` リンク) を直接扱います (旧 antixui の systemctl shim は廃止)
 - Wi-Fi 管理は NetworkManager ではなく **ConnMan** (`connmanctl` + D-Bus エージェント) を使います
 - 蓋閉じ設定は systemd-logind ではなく **acpid** (`/etc/default/acpi-support` の `LID_SLEEP`) を使います
-- リモートデスクトップは SelfRDP ではなく **xrdp** (runit サービスとして登録) を使います
-- 連携アプリ (selfcode / Easy LXD / VM Manager / Disk Manager / selfEx / Ventoy-UI) のソースは **すべてこのリポジトリに同梱**し、GitHub から取得しません (ubuntu-UI v4 と同じ方式)。各アプリは antiX-UI の `/<app>/` プロキシ経由で右ペインに埋め込み表示するため、別の公開ポートは不要です
+- リモート操作は **SelfRDP (IronRDP WASM)** による画面表示と **xrdp** (runit サービスとして登録) の管理を併せて提供します (接続先はローカル xrdp の 3389 固定)
+- 連携アプリ (selfcode / Easy LXD / VM Manager / Disk Manager / selfEx / Ventoy-UI / SelfRDP) のソースは **すべてこのリポジトリに同梱**し、GitHub から取得しません (ubuntu-UI v4 と同じ方式)。各アプリは antiX-UI の `/<app>/` プロキシ経由で右ペインに埋め込み表示するため、別の公開ポートは不要です (SelfRDP の Gateway 本体のみ公式リリースを取得します)
 - 記事 [antiX Linux 26をインストール（2026年12月版）](https://hirogura.com/post/75470) の初期設定手順 (日本語入力、antiXアップデータ後の日本語入力修復、Bing壁紙、Chrome、NumLock など) を「アプリ/設定」ページから実行できます
 
 ## 機能
@@ -23,7 +23,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | Wi-Fi管理 | ConnMan 経由で周囲のWi-Fiスキャン・接続（パスワード入力・D-Busエージェント）・切断・保存設定の削除・Wi-Fi機能の有効/無効切替 |
 | ディスク情報 | パーティション・マウント・ファイルシステム・使用率の情報表示専用ページ（操作は Disk Manager で実施） |
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。`/diskmanager/` プロキシ経由で埋め込み表示 |
-| GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、WebからのISOダウンロード（進捗・キャンセル対応）、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)。ISOは `/iso` 内を検索します。「/iso 状態」カードでは /iso パーティションと ISO ファイルの状態を表示し、同梱の antix-resize でパーティション作成の計画確認/作成予約を行えます。Clonezilla のセットアップ関連 (検出表示/セットアップ/最新版ISO取得/解除) は「バックアップ/復元」タブの Clonezilla セットアップカードにまとめています |
+| GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、antiX ISOダウンロード (SourceForge から選択して `/iso` へダウンロード、進捗・キャンセル対応)、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)、GRUBメニューの表示時間 (GRUB_TIMEOUT) の変更。ISOは `/iso` 内を検索します。「/iso 状態」カードでは /iso パーティションと ISO ファイルの状態を表示し、同梱の antix-resize でパーティション作成の計画確認/作成予約を行えます。Clonezilla のセットアップ関連 (検出表示/セットアップ/最新版ISO取得/解除) は「バックアップ/復元」タブの Clonezilla セットアップカードにまとめています |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページにプロキシ経由で埋め込み表示（別ポート不要） |
 | リモート操作 | SelfRDP (IronRDP WASM) を内蔵し、このPCの画面 (xrdp 経由で 127.0.0.1:3389) をブラウザタブ内に表示・操作可能 (ユーザー名/パスワード/解像度指定、ペアリングリンクとパスワード確認にも対応)。あわせて xrdp + xorgxrdp の導入・有効化/無効化 (runitサービス登録、TLS 用 ssl-cert グループ付与を含む) と RDP ログイン用ユーザー/パスワードの設定も行えます。なお、このテスト環境では xrdp のログイン画面表示と認証までは確認できましたが、デスクトップセッションへの接続 (Xorg セッション確立) は xrdp 側の問題で失敗しました |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
@@ -39,7 +39,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 `/iso` に保存した Clonezilla Live ISO を GRUB ループバックブートで起動する無人バックアップ/復元機能です。
 
 - **パーティションのみ対応**（LVMは非対応）
-- 事前に**保存用パーティション**を用意し、**`/iso` にマウント**しておく必要があります (記事の「後半にISOパーティションを作成」を参照)
+- 事前に**保存用パーティション**を用意し、**`/iso` にマウント**しておく必要があります (記事の「後半にISOパーティションを作成」、または「GRUB編集」タブの「/iso 状態」カードから作成予約できます)
 - `clonezilla-live-*.iso` を `/iso` 直下に配置しておきます（Web画面からダウンロードすることも可能）
 - 実行すると `/etc/grub.d/40_custom` に無人実行用エントリを生成し、`grub-reboot` で次回起動のみ Clonezilla Live を起動します
 - 初回実行時に `GRUB_DEFAULT=saved` へ自動変更されます
@@ -56,6 +56,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | VM Manager | `vmmanager/` | `~/workspace/vmmanager/vmmanager-main` | 8090 | 右ペイン (`/vmmanager/` プロキシ、noVNC 同梱) |
 | Easy LXD | `easylxd/` | `~/workspace/easylxd/easylxd-main` | 3329 | 右ペイン (`/easylxd/` プロキシ) |
 | Ventoy-UI | `ventoyui/` | `~/workspace/ventoyui/ventoyui-main` | 3363 | 別タブ (Tailscale Serve) |
+| SelfRDP | `selfrdp/` | `~/workspace/selfrdp/selfrdp-main` | 7171 / 7172 (loopback のみ) | 「リモート操作」タブに内蔵 (画面表示) |
 
 データ置き場もすべて `~/workspace` 配下に統一しています。
 
@@ -66,6 +67,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | LXD ストレージプール | `~/workspace/easylxd/lxd-pool/` |
 | libvirt の default プール | `~/workspace/vmmanager/vm/` |
 | Ventoy ダウンロード先 | `~/workspace/ventoyui/ventoy/` |
+| SelfRDP の接続先プロファイル | `~/workspace/selfrdp/selfrdp-data/` |
 
 同梱スクリプト置き場 (`iso-tools/`):
 
@@ -104,9 +106,13 @@ bash antix-sv.sh
 4. git インストールと、antiX-UI リポジトリのクローン (`~/workspace/antixui/antixui-main`)
 5. `setup.sh` による antiX-UI のインストール
 
+なお、antiX 標準の「antiXアップデータ」(GUI、dist-upgrade) で先にシステムを最新化してから導入しても構いません (順序は問いません。導入後の更新は「パッケージ管理」タブの両方のボタンから行えます)。
+
 ### 自動インストール (通常)
 
 ```bash
+# git が無い環境では先に入れる
+sudo apt update && sudo apt install -y git
 git clone https://github.com/hirogura/antixui.git
 cd antixui
 sudo bash setup.sh
@@ -131,6 +137,19 @@ sudo bash setup.sh --no-restart     # デプロイのみ行い、再起動は手
 8. 同梱アプリのソースをインストール先へ同期 (インストール済みのものだけ)
 
 導入後は「アプリ/設定」タブから、記事の手順に沿って **日本語入力のインストール** と **antiXアップデータ後の日本語入力修復** を実行し、再起動してください (antiX アップデータ後に ibus / 音量アイコンが消える症状はこの修復で直ります)。
+
+任意の設定 (同じ「アプリ/設定」タブから行えます):
+
+- ゴミ箱のエラー解消 / LibreOffice 日本語化 / Conkyを起動しない / NumLock 有効化
+- Google Chrome など各アプリのインストールとデスクトップショートカット作成
+- Bing壁紙の有効化
+- 「GRUB編集」タブの「GRUBメニューの表示時間」で 1 秒などに設定 (記事の推奨設定)
+
+バックアップ/復元機能を使う場合のみ、追加で作業が必要です (通常の導入には不要です):
+
+1. 「GRUB編集」タブの「/iso 状態」カードから /iso パーティションを作成予約する (または記事の手順で手動作成)
+2. 再起動して /iso をマウントさせる
+3. 「バックアップ/復元」タブで Clonezilla ISO を取得し、Clonezilla セットアップを実行する
 
 ### アクセス
 
@@ -182,6 +201,7 @@ sudo env SVDIR=/etc/service sv stop antixui
 - LANからはアクセス不可 (`tailscale serve` が外部リクエストを拒否)
 - 専用ユーザーは作成せず、サービスはプライマリユーザー権限で起動します。管理操作は sudoers (NOPASSWD) 経由です
 - なお、セットアップ時に対象サーバーの管理を容易にするため、UID 1000 の主ユーザーにはパスワードなし sudo が設定されます（不要な場合は `/etc/sudoers.d/<ユーザー>-nopasswd` を削除してください）
+- 「リモート操作」の画面表示 (SelfRDP) はパスワード認証後にのみブラウザの localStorage へ保存します (サーバー側ファイルやリポジトリには保存しません)。OpenCode Desktop のパスワード表示も service.json から都度読むのみで、ログには出しません
 
 ## アーキテクチャ
 
@@ -210,11 +230,14 @@ sudo env SVDIR=/etc/service sv stop antixui
     ├── /diskmanager/    → Disk Manager (同梱、HTTP/SSE 中継)
     ├── /selfex/         → selfEx (同梱、HTTP/WebSocket 中継)
     ├── /vmmanager/      → VM Manager + noVNC (同梱、SSH WS/websockify 中継)
-    └── /easylxd/        → Easy LXD (同梱、HTTP/SSE/WebSocket 中継)
+    ├── /easylxd/        → Easy LXD (同梱、HTTP/SSE/WebSocket 中継)
+    ├── 画面表示         → SelfRDP (同梱、WASM 配信 / Gateway WebSocket 中継 → xrdp:3389)
+    └── OpenCode Desktop → 導入と URL/ペアリンク/パスワード表示、再起動 (配信自体は下記)
                           ※ どれも追加の公開ポートは不要
 
 [別サービス・Tailscale Serve 経由]
-    └── Ventoy-UI :3363  (同梱ソースから導入、別タブで開く)
+    ├── Ventoy-UI :3363  (同梱ソースから導入、別タブで開く)
+    └── OpenCode :3379   (opencode serve --service へのプロキシ。antiX-UI とは別公開)
 ```
 
 ## 旧 antixui (v0.x) からの変更点
@@ -231,6 +254,7 @@ sudo env SVDIR=/etc/service sv stop antixui
 ```bash
 git clone https://github.com/hirogura/antixui.git
 cd antixui
+sudo apt install -y python3-venv python3-pip   # venv 作成に必要
 python3 -m venv --system-site-packages venv
 source venv/bin/activate
 pip install -r requirements.txt
