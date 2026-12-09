@@ -46,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.8.0")
+app = FastAPI(title="antiX-UI", version="1.9.0")
 
 
 @app.middleware("http")
@@ -4689,7 +4689,7 @@ async def timeshift_delete(req: Request):
 # ============================================================
 # cachy-UI の実装を参考に antiX-UI 用に作成。
 # パッケージ操作は Ubuntu/Debian 向けの apt に置き換えている。
-APP_INSTALL_KEYS = ("chrome", "edge", "thunderbird", "libreoffice", "vlc", "ssh", "japanese", "trayfix", "numlockx")
+APP_INSTALL_KEYS = ("chrome", "edge", "thunderbird", "libreoffice", "vlc", "ssh", "japanese", "trayfix", "trashfix", "libreoffice_ja", "conky_off", "numlockx")
 
 APP_LABELS: dict[str, str] = {
     "chrome": "Google Chrome",
@@ -4701,6 +4701,9 @@ APP_LABELS: dict[str, str] = {
     "japanese": "日本語入力 (IBus+Mozc)",
     "numlockx": "NumLock 有効化",
     "trayfix": "antiXアップデータ後の日本語入力修復",
+    "trashfix": "ゴミ箱のエラー解消",
+    "libreoffice_ja": "LibreOffice 日本語化",
+    "conky_off": "Conkyを起動しない",
 }
 
 CHROME_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
@@ -4762,6 +4765,30 @@ async def _check_app_status() -> dict:
         pass
     status["trayfix"] = {"installed": _tray_fixed,
                          "detail": "startup 修正済み" if _tray_fixed else "未修復 (実行すると startup を修正します)"}
+
+    # ゴミ箱のエラー解消 (trash.desktop の Exec が zzzfm 起動になっているか)
+    _trash_fixed = False
+    try:
+        _trash_txt = Path("/usr/local/lib/antiX/antix26-desktop-files/reservoir/trash.desktop").read_text(
+            encoding="utf-8", errors="replace")
+        _trash_fixed = 'zzzfm $HOME/.local/share/Trash/files/' in _trash_txt
+    except OSError:
+        pass
+    status["trashfix"] = {"installed": _trash_fixed,
+                          "detail": "Exec 修正済み" if _trash_fixed else "未修復 (実行すると Exec を修正します)"}
+
+    status["libreoffice_ja"] = await _dpkg_installed_status("libreoffice-l10n-ja")
+
+    # Conky を起動しない (LOAD_CONKY=false か)
+    _conky_off = False
+    try:
+        _conf_txt = Path(os.path.join(_home, ".desktop-session", "desktop-session.conf")).read_text(
+            encoding="utf-8", errors="replace")
+        _conky_off = re.search(r'^LOAD_CONKY="false"', _conf_txt, re.M) is not None
+    except OSError:
+        pass
+    status["conky_off"] = {"installed": _conky_off,
+                           "detail": 'LOAD_CONKY=false' if _conky_off else "未設定 (実行すると false にします)"}
     return status
 
 
@@ -4856,6 +4883,56 @@ async def _install_single_app(key: str) -> dict:
             logs.append(f"エラー: 設定ファイルの更新に失敗しました: {exc}")
             return {"success": False, "output": "\n".join(logs)[-3000:]}
         logs.append("完了。日本語入力を有効にするため再起動 (または再ログイン) してください。")
+        return {"success": True, "output": "\n".join(logs)[-3000:]}
+    elif key == "trashfix":
+        # 記事の手順: trash.desktop の Exec を zzzfm 起動に書き換える (ゴミ箱エラー解消)
+        _trash_path = "/usr/local/lib/antiX/antix26-desktop-files/reservoir/trash.desktop"
+        if not os.path.isfile(_trash_path):
+            return {"success": False, "output": f"対象ファイルが見つかりません: {_trash_path}"}
+        _ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        if not await _step(_sudo(f"cp -a {shlex.quote(_trash_path)} {shlex.quote(_trash_path + '.bak-antixui-' + _ts)}")):
+            return {"success": False, "output": "\n".join(logs)[-3000:]}
+        logs.append("バックアップを作成しました (.bak-antixui-" + _ts + ")")
+        _sed_expr = 's|^Exec=.*|Exec=sh -c "zzzfm $HOME/.local/share/Trash/files/"|'
+        if not await _step(_sudo(f"sed -i '{_sed_expr}' {shlex.quote(_trash_path)}")):
+            return {"success": False, "output": "\n".join(logs)[-3000:]}
+        _chk = await run_cmd(f"grep '^Exec=' {shlex.quote(_trash_path)}", timeout=10)
+        logs.append("Exec 行: " + _chk["stdout"].strip())
+        if 'zzzfm $HOME/.local/share/Trash/files/' not in _chk["stdout"]:
+            logs.append("エラー: Exec の書き換えを確認できませんでした")
+            return {"success": False, "output": "\n".join(logs)[-3000:]}
+        return {"success": True, "output": "\n".join(logs)[-3000:]}
+    elif key == "libreoffice_ja":
+        ok = await _step(_sudo("apt-get install -y libreoffice-l10n-ja"), timeout=1800)
+        return {"success": ok, "output": "\n".join(logs)[-3000:]}
+    elif key == "conky_off":
+        # 記事の手順: LOAD_CONKY を false にし、起動中の Conky を止める
+        _username, _home, _shell = get_primary_user()
+        _conf = os.path.join(_home, ".desktop-session", "desktop-session.conf")
+        if not os.path.isfile(_conf):
+            return {"success": False, "output": f"設定ファイルが見つかりません: {_conf}"}
+        _bak = _conf + ".bak-before-cleanup"
+        try:
+            if not os.path.isfile(_bak):
+                import shutil as _shutil
+                _shutil.copy2(_conf, _bak)
+                logs.append(f"バックアップを作成しました: {_bak}")
+            else:
+                logs.append("バックアップは既存のものを使用します (上書きしません)")
+            _txt = Path(_conf).read_text(encoding="utf-8", errors="replace")
+            _new_txt = re.sub(r'^LOAD_CONKY="true"', 'LOAD_CONKY="false"', _txt, count=1, flags=re.M)
+            if _new_txt != _txt:
+                Path(_conf).write_text(_new_txt, encoding="utf-8")
+                logs.append('LOAD_CONKY を "false" に変更しました')
+            else:
+                logs.append("LOAD_CONKY は既に false です")
+        except OSError as exc:
+            logs.append(f"エラー: {_conf} の更新に失敗しました: {exc}")
+            return {"success": False, "output": "\n".join(logs)[-3000:]}
+        _chk = await run_cmd(f"grep '^LOAD_CONKY' {shlex.quote(_conf)}", timeout=10)
+        logs.append(_chk["stdout"].strip())
+        await run_cmd("pkill -x conky || true", timeout=10)
+        logs.append("起動中の Conky を停止しました (あれば)。次回ログインから起動しません。")
         return {"success": True, "output": "\n".join(logs)[-3000:]}
     elif key == "numlockx":
         if not await _step(_sudo("apt-get install -y numlockx"), timeout=900):

@@ -3405,6 +3405,9 @@ const APPS_INSTALL_DEFS = [
   { key: 'ssh', label: 'SSH', desc: 'openssh-server を導入し sshd を有効化・起動' },
   { key: 'japanese', label: '日本語入力 (IBus+Mozc)', desc: 'ibus / ibus-mozc / 日本語フォントを導入し desktop-session に設定 (要再起動)' },
   { key: 'trayfix', label: 'antiXアップデータ後の日本語入力修復', desc: 'antiXアップデータ後に消える日本語入力/スピーカーアイコンを修復する同梱スクリプトを実行 (startup 修正 + 現在のセッション復旧)' },
+  { key: 'trashfix', label: 'ゴミ箱のエラー解消', desc: 'デスクトップのゴミ箱アイコンの起動エラーを解消する (trash.desktop の Exec を zzzfm に変更)' },
+  { key: 'libreoffice_ja', label: 'LibreOffice 日本語化', desc: 'libreoffice-l10n-ja を導入 (本体のインストールとは別に導入可能)' },
+  { key: 'conky_off', label: 'Conkyを起動しない', desc: 'desktop-session の LOAD_CONKY を false に設定し、起動中の Conky を停止' },
   { key: 'numlockx', label: 'NumLock 有効化', desc: 'numlockx を導入し IceWM 起動時に NumLock をオンにする' },
 ];
 
@@ -3713,6 +3716,23 @@ function buildAppInstallScript(keys) {
     trayfix: [
       "echo '==> antiXアップデータ後の日本語入力修復スクリプトを実行します'",
       "bash \"$HOME/workspace/antixui/antixui-main/antix-trayfix.sh\"",
+    ],
+    trashfix: [
+      "echo '==> ゴミ箱のエラー解消を行います'",
+      "sudo cp -a /usr/local/lib/antiX/antix26-desktop-files/reservoir/trash.desktop /usr/local/lib/antiX/antix26-desktop-files/reservoir/trash.desktop.bak-antixui-$(date +%Y%m%d-%H%M%S)",
+      "sudo sed -i 's|^Exec=.*|Exec=sh -c \"zzzfm $HOME/.local/share/Trash/files/\"|' /usr/local/lib/antiX/antix26-desktop-files/reservoir/trash.desktop",
+      "grep '^Exec=' /usr/local/lib/antiX/antix26-desktop-files/reservoir/trash.desktop",
+    ],
+    libreoffice_ja: [
+      "echo '==> LibreOffice 日本語化パッケージを導入します'",
+      "sudo apt-get install -y libreoffice-l10n-ja",
+    ],
+    conky_off: [
+      "echo '==> Conky を起動しないよう設定します'",
+      "[ -f ~/.desktop-session/desktop-session.conf.bak-before-cleanup ] || cp -a ~/.desktop-session/desktop-session.conf ~/.desktop-session/desktop-session.conf.bak-before-cleanup",
+      "sed -i 's/^LOAD_CONKY=\"true\"/LOAD_CONKY=\"false\"/' ~/.desktop-session/desktop-session.conf",
+      "grep '^LOAD_CONKY' ~/.desktop-session/desktop-session.conf",
+      "pkill -x conky || true",
     ],
   };
 
