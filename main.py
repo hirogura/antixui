@@ -45,7 +45,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.2.0")
+app = FastAPI(title="antiX-UI", version="1.3.0")
 
 
 @app.middleware("http")
@@ -6352,6 +6352,78 @@ _GRUB_ONCE_HOOK_CONTENT = """#!/bin/sh
 
 def _grub_once_hook_content() -> str:
     return _GRUB_ONCE_HOOK_CONTENT
+
+
+
+@app.post("/api/grub/timeout")
+async def grub_timeout_set(req: Request):
+    """GRUBメニューの表示時間 (GRUB_TIMEOUT) を設定する。
+
+    cachy-ui の Limine表示時間カードに相当する。/etc/default/grub を
+    バックアップしてから書き換え、update-grub を実行する。
+    """
+    data = await _get_json(req)
+    value = str(data.get("value", "")).strip()
+    if value not in ("-1", "0", "1", "2", "3", "5", "10", "30"):
+        raise HTTPException(status_code=400, detail="timeout は -1 / 0 / 1 / 2 / 3 / 5 / 10 / 30 のいずれかを指定してください")
+
+    txt = await _read_text(GRUB_DEFAULT_FILE)
+    if txt is None:
+        r = await run_cmd(_sudo(f"cat {shlex.quote(GRUB_DEFAULT_FILE)}"), timeout=15)
+        txt = r["stdout"] if r["returncode"] == 0 else ""
+    if not txt:
+        return {"success": False, "message": f"{GRUB_DEFAULT_FILE} を読み取れませんでした"}
+
+    # 変更前にバックアップを取る (既存の grub 編集系と同じ置き場)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = f"{GRUB_BACKUP_DIR}/default-grub.bak.{ts}"
+    bk = await run_cmd(
+        _sudo(f"mkdir -p {shlex.quote(GRUB_BACKUP_DIR)}")
+        + f" && {_sudo(f'cp {shlex.quote(GRUB_DEFAULT_FILE)} {shlex.quote(backup_path)}')}",
+        timeout=60,
+    )
+    if bk["returncode"] != 0:
+        return {"success": False, "message": f"バックアップの作成に失敗しました: {(bk['stderr'] or bk['stdout']).strip()[:300]}"}
+
+    # GRUB_TIMEOUT 行を置換する (重複行は落とす)。
+    # mx-defaults の取り込みブロックより前に置くことで、そちらに同名設定が
+    # 追加されても上書きされないようにする。
+    out_lines: list[str] = []
+    replaced = False
+    for line in txt.splitlines():
+        if re.match(r"^GRUB_TIMEOUT=", line):
+            if not replaced:
+                out_lines.append(f"GRUB_TIMEOUT={value}")
+                replaced = True
+            continue
+        out_lines.append(line)
+    if not replaced:
+        insert_at = len(out_lines)
+        for idx, line in enumerate(out_lines):
+            if "grub.mx-defaults" in line:
+                insert_at = idx
+                break
+        out_lines.insert(insert_at, f"GRUB_TIMEOUT={value}")
+    content = "\n".join(out_lines)
+    if not content.endswith("\n"):
+        content += "\n"
+
+    ok, err = await _write_root_file(GRUB_DEFAULT_FILE, content)
+    if not ok:
+        return {"success": False, "message": f"{GRUB_DEFAULT_FILE} の書き込みに失敗しました: {err}"}
+
+    upd = await run_cmd(_sudo("update-grub"), timeout=180)
+    if upd["returncode"] != 0:
+        # 失敗時はバックアップに戻す
+        await run_cmd(_sudo(f"cp {shlex.quote(backup_path)} {shlex.quote(GRUB_DEFAULT_FILE)}"), timeout=60)
+        await run_cmd(_sudo("update-grub"), timeout=180)
+        return {"success": False,
+                "message": "update-grub に失敗したため、設定を元に戻しました: "
+                           + (upd["stderr"] or upd["stdout"]).strip()[-500:]}
+
+    label = "無制限に待つ" if value == "-1" else f"{value}秒"
+    return {"success": True,
+            "message": f"GRUBメニューの表示時間を {label} に設定しました (update-grub 完了、次回起動から適用)\nバックアップ: {backup_path}"}
 
 
 @app.post("/api/grub/next-boot-menu")

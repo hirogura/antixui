@@ -1435,6 +1435,7 @@ async function loadGrub() {
     const resp = await fetch('/api/grub/info');
     const data = await resp.json();
     renderGrubInfo(data);
+    syncGrubTimeoutCard(data);
   } catch (e) {
     statusMsg.className = 'status-msg show error';
     statusMsg.textContent = `GRUB情報取得エラー: ${e.message}`;
@@ -1443,6 +1444,59 @@ async function loadGrub() {
   loadIsoStatus();
   syncIsoDownloadStatus();
   loadAntixVersions();
+}
+
+
+// --- GRUBメニューの表示時間 (GRUB_TIMEOUT) ---
+function syncGrubTimeoutCard(data) {
+  const sel = document.getElementById('grub-timeout-select');
+  const cur = document.getElementById('grub-timeout-current');
+  if (!sel && !cur) return;
+  const setting = data && data.settings ? String(data.settings.timeout ?? '') : '';
+  if (cur) {
+    cur.textContent = setting === '-1' ? '無制限に待つ' : (setting ? setting + '秒' : '-');
+  }
+  if (sel && setting && [...sel.options].some(o => o.value === setting)) {
+    sel.value = setting;
+  }
+}
+
+async function setGrubTimeout() {
+  const sel = document.getElementById('grub-timeout-select');
+  const statusEl = document.getElementById('grub-timeout-status');
+  const btn = document.getElementById('btn-grub-timeout');
+  if (!sel) return;
+  const value = sel.value;
+  const label = value === '-1' ? '無制限に待つ' : value + '秒';
+  if (!confirm(`GRUBメニューの表示時間を「${label}」に変更しますか？\n\n/etc/default/grub を書き換えて update-grub を実行します (次回起動から適用)。変更前ファイルは /root/grub-backups へバックアップされます。`)) return;
+  if (btn) btn.disabled = true;
+  if (statusEl) {
+    statusEl.className = 'status-msg show info';
+    statusEl.innerHTML = '<span class="spinner"></span> 設定中 (update-grub を実行しています)...';
+  }
+  try {
+    const resp = await fetch('/api/grub/timeout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (statusEl) {
+      statusEl.className = `status-msg show ${data.success ? 'success' : 'error'}`;
+      statusEl.textContent = data.message || '';
+    }
+    showStatus(data.message || '設定しました', data.success ? 'success' : 'error');
+    if (data.success) loadGrub();
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `設定エラー: ${e.message}`;
+    }
+    showStatus(`エラー: ${e.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderGrubInfo(data) {
