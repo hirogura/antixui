@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.7.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.8.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
@@ -9,7 +9,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 - 蓋閉じ設定は systemd-logind ではなく **acpid** (`/etc/default/acpi-support` の `LID_SLEEP`) を使います
 - リモートデスクトップは SelfRDP ではなく **xrdp** (runit サービスとして登録) を使います
 - 連携アプリ (selfcode / Easy LXD / VM Manager / Disk Manager / selfEx / Ventoy-UI) のソースは **すべてこのリポジトリに同梱**し、GitHub から取得しません (ubuntu-UI v4 と同じ方式)。各アプリは antiX-UI の `/<app>/` プロキシ経由で右ペインに埋め込み表示するため、別の公開ポートは不要です
-- 記事 [antiX Linux 26をインストール（2026年12月版）](https://hirogura.com/post/75470) の初期設定手順 (日本語入力、Bing壁紙、Chrome、トレイアイコン修復、NumLock など) を「アプリ/設定」ページから実行できます
+- 記事 [antiX Linux 26をインストール（2026年12月版）](https://hirogura.com/post/75470) の初期設定手順 (日本語入力、antiXアップデータ後の日本語入力修復、Bing壁紙、Chrome、NumLock など) を「アプリ/設定」ページから実行できます
 
 ## 機能
 
@@ -28,7 +28,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | リモート操作 | SelfRDP (IronRDP WASM) を内蔵し、このPCの画面 (xrdp 経由で 127.0.0.1:3389) をブラウザタブ内に表示・操作可能 (ユーザー名/パスワード/解像度指定、ペアリングリンクとパスワード確認にも対応)。あわせて xrdp + xorgxrdp の導入・有効化/無効化 (runitサービス登録、TLS 用 ssl-cert グループ付与を含む) と RDP ログイン用ユーザー/パスワードの設定も行えます。なお、このテスト環境では xrdp のログイン画面表示と認証までは確認できましたが、デスクトップセッションへの接続 (Xorg セッション確立) は xrdp 側の問題で失敗しました |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外設定、cronスケジュール設定。導入もWebから実施可能 |
-| アプリ/設定 | Google Chrome / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、NumLock有効化、トレイアイコン修復 (antiXアップデータ後の ibus/音量アイコン消え対策)、Bing壁紙 (feh/zzzfm)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |
+| アプリ/設定 | Google Chrome / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、NumLock有効化、Bing壁紙 (feh/zzzfm)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |
 | antiX-UI一括管理 | Tailnet内で稼働中の antiX-UI / ubuntu-UI を自動検出して一覧表示。ピン留めしたサーバーをページ上部に固定表示 |
 | システム操作 | antiX-UIのリフレッシュ・再起動・アップデート (セルフアップデート)、PC本体の再起動・シャットダウン |
 
@@ -130,7 +130,7 @@ sudo bash setup.sh --no-restart     # デプロイのみ行い、再起動は手
 7. tailscaled の runit 登録 (未登録の場合) と `tailscale serve` の設定 (HTTPS:3355)
 8. 同梱アプリのソースをインストール先へ同期 (インストール済みのものだけ)
 
-導入後は「アプリ/設定」タブから、記事の手順に沿って **日本語入力のインストール** と **トレイアイコン修復** を実行し、再起動してください (apt アップデート後に ibus / 音量アイコンが消える症状はトレイアイコン修復で直ります)。
+導入後は「アプリ/設定」タブから、記事の手順に沿って **日本語入力のインストール** と **antiXアップデータ後の日本語入力修復** を実行し、再起動してください (antiX アップデータ後に ibus / 音量アイコンが消える症状はこの修復で直ります)。
 
 ### アクセス
 

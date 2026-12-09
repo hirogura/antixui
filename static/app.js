@@ -3404,8 +3404,8 @@ const APPS_INSTALL_DEFS = [
   { key: 'vlc', label: 'VLC', desc: 'VLC メディアプレイヤー' },
   { key: 'ssh', label: 'SSH', desc: 'openssh-server を導入し sshd を有効化・起動' },
   { key: 'japanese', label: '日本語入力 (IBus+Mozc)', desc: 'ibus / ibus-mozc / 日本語フォントを導入し desktop-session に設定 (要再起動)' },
+  { key: 'trayfix', label: 'antiXアップデータ後の日本語入力修復', desc: 'antiXアップデータ後に消える日本語入力/スピーカーアイコンを修復する同梱スクリプトを実行 (startup 修正 + 現在のセッション復旧)' },
   { key: 'numlockx', label: 'NumLock 有効化', desc: 'numlockx を導入し IceWM 起動時に NumLock をオンにする' },
-  { key: 'trayfix', label: 'トレイアイコン修復', desc: 'antiX アップデート後に消える ibus / 音量アイコンを修復する同梱スクリプトを実行' },
 ];
 
 async function loadAppsPage() {
@@ -3711,7 +3711,7 @@ function buildAppInstallScript(keys) {
       "mkdir -p ~/.icewm && touch ~/.icewm/startup && (grep -q numlockx ~/.icewm/startup || echo 'numlockx on' >> ~/.icewm/startup)",
     ],
     trayfix: [
-      "echo '==> トレイアイコン修復スクリプトを実行します'",
+      "echo '==> antiXアップデータ後の日本語入力修復スクリプトを実行します'",
       "bash \"$HOME/workspace/antixui/antixui-main/antix-trayfix.sh\"",
     ],
   };

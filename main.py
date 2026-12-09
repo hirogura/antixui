@@ -46,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.7.0")
+app = FastAPI(title="antiX-UI", version="1.8.0")
 
 
 @app.middleware("http")
@@ -4689,7 +4689,7 @@ async def timeshift_delete(req: Request):
 # ============================================================
 # cachy-UI の実装を参考に antiX-UI 用に作成。
 # パッケージ操作は Ubuntu/Debian 向けの apt に置き換えている。
-APP_INSTALL_KEYS = ("chrome", "edge", "thunderbird", "libreoffice", "vlc", "ssh", "japanese", "numlockx", "trayfix")
+APP_INSTALL_KEYS = ("chrome", "edge", "thunderbird", "libreoffice", "vlc", "ssh", "japanese", "trayfix", "numlockx")
 
 APP_LABELS: dict[str, str] = {
     "chrome": "Google Chrome",
@@ -4700,7 +4700,7 @@ APP_LABELS: dict[str, str] = {
     "ssh": "SSH",
     "japanese": "日本語入力 (IBus+Mozc)",
     "numlockx": "NumLock 有効化",
-    "trayfix": "トレイアイコン修復",
+    "trayfix": "antiXアップデータ後の日本語入力修復",
 }
 
 CHROME_DEB_URL = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"
@@ -4876,7 +4876,7 @@ async def _install_single_app(key: str) -> dict:
             return {"success": False, "output": "\n".join(logs)[-3000:]}
         return {"success": True, "output": "\n".join(logs)[-3000:]}
     elif key == "trayfix":
-        # 同梱のトレイアイコン修復スクリプト (記事の手順) を通常ユーザーで実行する
+        # 同梱の修復スクリプト (記事「antiXアップデータ後の日本語入力修復」) を通常ユーザーで実行する
         _script = str(BASE_DIR / "antix-trayfix.sh")
         if not os.path.isfile(_script):
             return {"success": False, "output": "antix-trayfix.sh が同梱されていません"}
