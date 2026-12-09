@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.0.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.1.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
@@ -23,7 +23,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | Wi-Fi管理 | ConnMan 経由で周囲のWi-Fiスキャン・接続（パスワード入力・D-Busエージェント）・切断・保存設定の削除・Wi-Fi機能の有効/無効切替 |
 | ディスク情報 | パーティション・マウント・ファイルシステム・使用率の情報表示専用ページ（操作は Disk Manager で実施） |
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。`/diskmanager/` プロキシ経由で埋め込み表示 |
-| GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、WebからのISOダウンロード（進捗・キャンセル対応）、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)。ISOは `/iso` 内を検索します |
+| GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、WebからのISOダウンロード（進捗・キャンセル対応）、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)。ISOは `/iso` 内を検索します。「/iso 状態」カードでは /iso パーティションと ISO ファイル、Clonezilla セットアップ状態を表示し、同梱スクリプト (antix-resize のパーティション作成予約/計画確認、antix-clonezilla の検出表示/セットアップ/最新版ISO取得/解除) をターミナルから実行できます |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページにプロキシ経由で埋め込み表示（別ポート不要） |
 | リモート操作 (xrdp) | xrdp + xorgxrdp の導入・有効化/無効化 (runitサービス登録) と RDP ログイン用ユーザー/パスワードの設定 (TCP 3389) |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応 |
@@ -66,6 +66,13 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | LXD ストレージプール | `~/workspace/easylxd/lxd-pool/` |
 | libvirt の default プール | `~/workspace/vmmanager/vm/` |
 | Ventoy ダウンロード先 | `~/workspace/ventoyui/ventoy/` |
+
+同梱スクリプト置き場 (`iso-tools/`):
+
+| スクリプト | 内容 |
+|-----------|------|
+| `iso-tools/antix-resize/` | ディスク後半に /iso パーティションを作成する予約スクリプト一式 (initramfs フック込み) |
+| `iso-tools/antix-clonezilla/` | Clonezilla ISO の検出・検証・GRUB 手動エントリ登録・自動バックアップ/復元ヘルパー設置スクリプト |
 
 **更新の流れ**: このリポジトリのソースを修正してコミット → 各環境で `git pull` (または UI のセルフアップデート) → `sudo bash setup.sh` を実行すると、同梱ソースがインストール先へ自動同期され、各サービスが再起動します。個別に反映したい場合は各タブの「アップデート」ボタン (`sync-*.sh`) を使ってください。`node_modules` / `venv` / `logs` / 生成された設定・シークレットは保持され、外部リポジトリへの取得は行いません。
 

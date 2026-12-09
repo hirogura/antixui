@@ -1328,6 +1328,107 @@ function renderDiskInfo(d) {
 let grubPartitions = [];
 let grubIsoResult = null;
 
+
+// --- /iso 状態 (GRUB編集タブ / antix-resize・antix-clonezilla 連携) ---
+let isoStatusData = null;
+
+async function loadIsoStatus() {
+  const el = document.getElementById('iso-status-container');
+  if (!el) return;
+  try {
+    const resp = await fetch('/api/iso/status');
+    const d = await resp.json();
+    isoStatusData = d;
+    const lines = [];
+    if (d.iso_mounted) {
+      const df = d.iso_df || {};
+      const dfText = df.size ? ` (使用 ${escapeHtml(df.used || '-')} / ${escapeHtml(df.size)}${df.avail ? ', 空き ' + escapeHtml(df.avail) : ''})` : '';
+      lines.push(`<span class="text-success">/iso マウント済み:</span> <code>${escapeHtml(d.iso_info || d.iso_device)}</code>${dfText}`);
+    } else {
+      lines.push(`<span class="text-warn">/iso 未マウント。</span> <span class="muted">fstab 登録: ${d.iso_in_fstab ? 'あり' : 'なし'} / ルート: ${escapeHtml(d.root_fstype || '-')} ${d.disk_pttype ? '(' + escapeHtml(d.disk_pttype) + ')' : ''} / ルートは最後尾パーティション: ${d.root_is_last_partition === true ? 'はい' : (d.root_is_last_partition === false ? 'いいえ' : '不明')}</span>`);
+    }
+    if (d.reserve_job_pending) {
+      lines.push(`<span class="text-warn">/iso パーティション作成が予約済みです (再起動待ち)。再起動すると initramfs が縮小と作成を実行します。</span>`);
+    }
+    if (d.iso_files && d.iso_files.length) {
+      const kindLabel = { clonezilla: 'Clonezilla', antix: 'antiX', iso: 'ISO' };
+      const items = d.iso_files.map(f =>
+        `<code>${escapeHtml(f.name)}</code> (${escapeHtml(f.size)}, ${escapeHtml(f.mtime)}) [${kindLabel[f.kind] || 'ISO'}]`
+      ).join('<br>');
+      lines.push(`<span style="font-weight:600;">/iso 内のISO:</span><br>${items}`);
+    } else if (d.iso_mounted) {
+      lines.push(`<span class="muted">/iso 内に ISO ファイルは見つかりません。</span>`);
+    }
+    const cz = d.clonezilla_isos && d.clonezilla_isos.length
+      ? `検出済み (${escapeHtml(d.clonezilla_isos[0].name)}${d.clonezilla_isos.length > 1 ? ' 他 ' + (d.clonezilla_isos.length - 1) + ' 件' : ''})`
+      : 'ISO なし';
+    lines.push(`<span style="font-weight:600;">Clonezilla:</span> ${escapeHtml(cz)} / 手動起動エントリ: ${d.manual_entry_registered ? '登録済み' : '未登録'} / 自動バックアップ用エントリ: ${d.backup_entry_registered ? '登録済み' : '未登録'} / ヘルパー (clonezilla-backup/restore): ${d.helpers && d.helpers.backup ? '設置済み' : '未設置'} / デスクトップ shortcuts: ${d.desktop_shortcuts && d.desktop_shortcuts.backup ? 'あり' : 'なし'} / GRUB_DEFAULT: <code>${escapeHtml(d.grub_default || '-')}</code>`);
+    el.innerHTML = lines.map(l => `<div style="margin-bottom:0.3rem;">${l}</div>`).join('');
+
+    const reserveBtn = document.getElementById('btn-iso-reserve');
+    const reserveDryBtn = document.getElementById('btn-iso-reserve-dry');
+    const setupBtn = document.getElementById('btn-iso-setup');
+    const latestBtn = document.getElementById('btn-iso-latest');
+    const uninstallBtn = document.getElementById('btn-iso-uninstall');
+    const showBtn = document.getElementById('btn-iso-show');
+    const bundledOk = d.bundled && d.bundled.reserve && d.bundled.clonezilla_setup;
+    const reserveDisabled = !bundledOk || d.iso_mounted || d.reserve_job_pending;
+    if (reserveBtn) reserveBtn.disabled = reserveDisabled;
+    if (reserveDryBtn) reserveDryBtn.disabled = !bundledOk || d.iso_mounted || d.reserve_job_pending;
+    const czDisabled = !bundledOk || !d.iso_mounted;
+    if (setupBtn) setupBtn.disabled = czDisabled;
+    if (latestBtn) latestBtn.disabled = czDisabled;
+    if (uninstallBtn) uninstallBtn.disabled = czDisabled;
+    if (showBtn) showBtn.disabled = !bundledOk;
+  } catch (e) {
+    el.innerHTML = `<span class="muted">/iso 状態取得エラー: ${escapeHtml(e.message)}</span>`;
+  }
+}
+
+function sendIsoToolCommand(kind) {
+  const base = '$HOME/workspace/antixui/antixui-main/iso-tools';
+  const statusEl = document.getElementById('iso-status-msg');
+  const showErr = (msg) => {
+    if (statusEl) { statusEl.className = 'status-msg show error'; statusEl.textContent = msg; }
+    showStatus(msg, 'error');
+  };
+  const askSize = () => {
+    const size = window.prompt('ISO パーティションのサイズを指定してください (例: 10G / 20G / 512M、2GiB以上)', '10G');
+    if (size === null) return null;
+    const clean = String(size).trim();
+    if (!/^[0-9]+[GM]$/i.test(clean)) {
+      showErr('サイズの形式が不正です (例: 10G)');
+      return null;
+    }
+    return clean.toUpperCase();
+  };
+  let cmd = null;
+  if (kind === 'show') {
+    cmd = `sudo bash "${base}/antix-clonezilla/setup-clonezilla-iso.sh" --show`;
+  } else if (kind === 'setup') {
+    if (!confirm('Clonezilla のセットアップを実行しますか？\n\n・/iso の ISO を検証します\n・/usr/local/sbin/clonezilla-backup / clonezilla-restore を設置します\n・GRUB に手動起動エントリを追加し update-grub します\n・デスクトップに「バックアップ」「復元」を作成します')) return;
+    cmd = `sudo bash "${base}/antix-clonezilla/setup-clonezilla-iso.sh"`;
+  } else if (kind === 'latest') {
+    if (!confirm('最新版 Clonezilla ISO をダウンロードしてセットアップしますか？\n\nISO は /iso へ保存されます (約600MB、時間がかかります)。')) return;
+    cmd = `sudo bash "${base}/antix-clonezilla/setup-clonezilla-iso.sh" --download-latest`;
+  } else if (kind === 'uninstall') {
+    if (!confirm('Clonezilla のセットアップ解除を行いますか？\n\nGRUB エントリ・ヘルパー・デスクトップショートカットを削除します (ISO ファイル自体は残ります)。')) return;
+    cmd = `sudo bash "${base}/antix-clonezilla/setup-clonezilla-iso.sh" --uninstall`;
+  } else if (kind === 'reserve-dry' || kind === 'reserve') {
+    const size = askSize();
+    if (!size) return;
+    if (kind === 'reserve-dry') {
+      cmd = `sudo bash "${base}/antix-resize/reserve.sh" --dry-run ${size}`;
+    } else {
+      if (!confirm(`ISO パーティション (${size}) の作成を予約しますか？\n\n・事前に「計画を確認」(--dry-run) とバックアップを推奨します\n・予約後、再起動時に initramfs がルート(ext4)を縮小して /iso パーティションを作成します\n・途中で電源を切らないでください\n\nターミナルで内容を確認し、プロンプトに yes と入力してください`)) return;
+      cmd = `sudo bash "${base}/antix-resize/reserve.sh" ${size}`;
+    }
+  } else {
+    return;
+  }
+  sendToTerminal(cmd, '/iso ツール実行コマンドをターミナルに送信しました。進捗はターミナルで確認できます。');
+}
+
 async function loadGrub() {
   const statusMsg = document.getElementById('grub-status-msg');
   try {
@@ -1339,6 +1440,7 @@ async function loadGrub() {
     statusMsg.textContent = `GRUB情報取得エラー: ${e.message}`;
   }
   loadGrubPartitions();
+  loadIsoStatus();
   syncIsoDownloadStatus();
   loadUbuntuVersions();
 }
