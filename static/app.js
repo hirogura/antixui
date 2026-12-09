@@ -3675,7 +3675,11 @@ function buildAppInstallScript(keys) {
   const cmds = {
     chrome: [
       "echo '==> Google Chrome をインストールします'",
-      `curl -fsSL '${CHROME_DEB_URL}' -o /tmp/google-chrome-stable.deb && sudo apt-get install -y /tmp/google-chrome-stable.deb`
+      `curl -fsSL '${CHROME_DEB_URL}' -o /tmp/google-chrome-stable.deb && sudo apt-get install -y /tmp/google-chrome-stable.deb`,
+      "echo '==> IceWMツールバー (タスクバー) へ Google Chrome を登録します'",
+      "CHROME_BIN=$(command -v google-chrome-stable); ICON=/usr/share/icons/papirus-antix/48x48/apps/google-chrome.png; [ -f \"$ICON\" ] || ICON=/usr/share/icons/hicolor/256x256/apps/google-chrome.png; for f in ~/.icewm/toolbar ~/.icewm/toolbar-*; do [ -f \"$f\" ] || continue; case \"$f\" in *.bak|*.bak-*) continue;; esac; grep -q 'google-chrome' \"$f\" && continue; cp -a \"$f\" \"$f.bak-$(date +%Y%m%d-%H%M%S)-chrome\"; awk -v line=\"prog \\\"Google Chrome\\\" $ICON $CHROME_BIN\" '{print} /desktop-defaults-run -b/ && !d {print line; d=1} END{if(!d)print line}' \"$f\" > /tmp/toolbar-chrome.tmp && cat /tmp/toolbar-chrome.tmp > \"$f\"; done",
+      "grep -h 'google-chrome' ~/.icewm/toolbar* 2>/dev/null | head -3 || true",
+      "icewm --restart 2>/dev/null || true"
     ],
     edge: [
       "echo '==> Microsoft Edge をインストールします'",

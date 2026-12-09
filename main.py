@@ -46,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.9.1")
+app = FastAPI(title="antiX-UI", version="1.10.0")
 
 
 @app.middleware("http")
@@ -4792,6 +4792,74 @@ async def _check_app_status() -> dict:
     return status
 
 
+async def _register_chrome_toolbar() -> str:
+    """Google Chrome を IceWM ツールバー (タスクバー) へ登録する (記事の手順)。
+
+    ~/.icewm/toolbar および toolbar-* の各ファイルについて、未登録なら
+    バックアップを作成し、desktop-defaults-run -b の行の直後に prog 行を挿入する。
+    戻り値はログ用の短い注記文字列。
+    """
+    notes: list[str] = []
+    chrome_bin = shutil.which("google-chrome-stable") or shutil.which("google-chrome") or "/usr/bin/google-chrome-stable"
+    icon = "/usr/share/icons/papirus-antix/48x48/apps/google-chrome.png"
+    if not os.path.isfile(icon):
+        icon = "/usr/share/icons/hicolor/256x256/apps/google-chrome.png"
+    _username, home, _shell = get_primary_user()
+    icewm_dir = Path(home) / ".icewm"
+    targets: list[Path] = []
+    main_toolbar = icewm_dir / "toolbar"
+    if main_toolbar.is_file():
+        targets.append(main_toolbar)
+    if icewm_dir.is_dir():
+        targets.extend(sorted(p for p in icewm_dir.glob("toolbar-*") if p.is_file()))
+    prog_line = f'prog "Google Chrome" {icon} {chrome_bin}'
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    registered_any = False
+    already = False
+    seen_files = 0
+    for f in targets:
+        if ".bak" in f.name:
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        seen_files += 1
+        if "google-chrome" in text:
+            already = True
+            continue
+        bak = f.with_name(f.name + f".bak-{ts}-chrome")
+        try:
+            shutil.copy2(f, bak)
+            out_lines: list[str] = []
+            inserted = False
+            for line in text.splitlines():
+                out_lines.append(line)
+                if not inserted and "desktop-defaults-run -b" in line:
+                    out_lines.append(prog_line)
+                    inserted = True
+            if not inserted:
+                out_lines.append(prog_line)
+            new_text = "\n".join(out_lines) + ("\n" if text.endswith("\n") or not text else "")
+            f.write_text(new_text, encoding="utf-8")
+            registered_any = True
+            notes.append(f"IceWMツールバーへ登録: {f.name} (バックアップ: {bak.name})")
+        except OSError as exc:
+            notes.append(f"{f.name} への登録に失敗しました: {exc}")
+    if seen_files == 0:
+        notes.append("IceWMツールバーファイルが見つかりませんでした")
+    elif already and not registered_any:
+        notes.append("IceWMツールバーには登録済みです")
+    if registered_any and os.path.exists("/tmp/.X11-unix/X0"):
+        r = await run_cmd("icewm --restart", timeout=15, extra_env={
+            "DISPLAY": ":0",
+            "XAUTHORITY": str(Path(home) / ".Xauthority"),
+        })
+        notes.append("icewm --restart を実行しました" if r["returncode"] == 0
+                     else "icewm の再起動に失敗しました (次回ログイン時に反映されます)")
+    return " / ".join(notes) if notes else "IceWMツールバー登録: 対象なし"
+
+
 async def _install_single_app(key: str) -> dict:
     """アプリを1件インストールする。戻り値: {success, output}。"""
     logs: list[str] = []
@@ -4809,6 +4877,11 @@ async def _install_single_app(key: str) -> dict:
         if not await _step(f"curl -fsSL {CHROME_DEB_URL} -o /tmp/google-chrome-stable.deb", timeout=300):
             return {"success": False, "output": "\n".join(logs)[-3000:]}
         ok = await _step(_sudo("apt-get install -y /tmp/google-chrome-stable.deb"), timeout=1800)
+        if ok:
+            # IceWM ツールバー (タスクバー) へも登録する (記事の手順)
+            note = await _register_chrome_toolbar()
+            if note:
+                logs.append(note)
         return {"success": ok, "output": "\n".join(logs)[-3000:]}
     elif key == "edge":
         if not await _step(f"curl -fsSL {EDGE_GPG_KEY} | gpg --dearmor --yes -o /tmp/microsoft-edge.gpg", timeout=300):
