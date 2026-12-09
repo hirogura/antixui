@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.1.1.0</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.1.2.0</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -598,27 +598,27 @@
         </div>
       </div>
 
-      <h2>Ubuntu ISOダウンロード</h2>
+      <h2>antiX ISOダウンロード</h2>
       <div class="stat-card" style="margin-bottom:1rem;">
-        <p class="muted" style="margin-bottom:0.75rem;">releases.ubuntu.comからUbuntuのISOイメージを選択してダウンロードします（/iso に保存）。</p>
+        <p class="muted" style="margin-bottom:0.75rem;">SourceForge の antiX プロジェクトから ISO イメージを選択してダウンロードします（/iso に保存）。</p>
         <div class="form-group">
-          <label for="ubuntu-version-select">バージョン</label>
+          <label for="antix-version-select">バージョン</label>
           <div style="display:flex;gap:0.5rem;margin-top:0.25rem;">
-            <select id="ubuntu-version-select" style="flex:1;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;" disabled>
+            <select id="antix-version-select" style="flex:1;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;" disabled>
               <option value="">読み込み中...</option>
             </select>
-            <button class="btn btn-secondary" id="btn-ubuntu-files" onclick="loadUbuntuFiles()" disabled>ファイル検索</button>
+            <button class="btn btn-secondary" id="btn-antix-files" onclick="loadAntixFiles()" disabled>ファイル検索</button>
           </div>
         </div>
         <div class="form-group">
-          <label for="ubuntu-file-select">ISOファイル</label>
-          <select id="ubuntu-file-select" style="width:100%;margin-top:0.25rem;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;" disabled>
+          <label for="antix-file-select">ISOファイル</label>
+          <select id="antix-file-select" style="width:100%;margin-top:0.25rem;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;" disabled>
             <option value="">バージョンを選択して「ファイル検索」を押してください</option>
           </select>
         </div>
         <div class="form-group" style="margin-top:0.75rem;">
           <label for="grub-iso-dl-url">または直接URLを入力</label>
-          <input type="text" id="grub-iso-dl-url" placeholder="https://releases.ubuntu.com/24.04/ubuntu-24.04.4-live-server-amd64.iso" style="width:100%;margin-top:0.25rem;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;">
+          <input type="text" id="grub-iso-dl-url" placeholder="https://sourceforge.net/projects/antix-linux/files/Final/antiX-26.1/antiX-26.1_x64-full.iso/download" style="width:100%;margin-top:0.25rem;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;">
         </div>
         <div id="grub-iso-dl-progress" style="display:none;margin-bottom:0.75rem;">
           <div style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);height:12px;overflow:hidden;">
@@ -628,11 +628,11 @@
         </div>
         <div id="grub-iso-dl-status" class="status-msg"></div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
-          <a class="btn btn-secondary" href="https://releases.ubuntu.com/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+          <a class="btn btn-secondary" href="https://sourceforge.net/projects/antix-linux/files/Final/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-            Ubuntuリリースページ確認
+            antiX リリースページ確認
           </a>
-          <button class="btn btn-primary" id="btn-grub-iso-dl" onclick="downloadUbuntuIso()">
+          <button class="btn btn-primary" id="btn-grub-iso-dl" onclick="downloadAntixIso()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             ダウンロード
           </button>

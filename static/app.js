@@ -1442,7 +1442,7 @@ async function loadGrub() {
   loadGrubPartitions();
   loadIsoStatus();
   syncIsoDownloadStatus();
-  loadUbuntuVersions();
+  loadAntixVersions();
 }
 
 function renderGrubInfo(data) {
@@ -1766,10 +1766,10 @@ async function pollIsoDownloadStatus() {
   cancelBtn.disabled = true;
   if (s.success === true || s.success === false) {
     btn.disabled = false;
-    const ubuntuFileSel = document.getElementById('ubuntu-file-select');
-    const ubuntuFileBtn = document.getElementById('btn-ubuntu-files');
-    if (ubuntuFileSel) ubuntuFileSel.disabled = false;
-    if (ubuntuFileBtn) ubuntuFileBtn.disabled = false;
+    const antixFileSel = document.getElementById('antix-file-select');
+    const antixFileBtn = document.getElementById('btn-antix-files');
+    if (antixFileSel) antixFileSel.disabled = false;
+    if (antixFileBtn) antixFileBtn.disabled = false;
     if (s.success) {
       statusEl.className = 'status-msg show success';
       statusEl.textContent = `${s.filename} を /iso に保存しました（${formatBytesJS(s.size)}）`;
@@ -1842,12 +1842,12 @@ function syncIsoDownloadStatus() {
     .catch(() => {});
 }
 
-async function loadUbuntuVersions() {
-  const sel = document.getElementById('ubuntu-version-select');
-  const fileBtn = document.getElementById('btn-ubuntu-files');
+async function loadAntixVersions() {
+  const sel = document.getElementById('antix-version-select');
+  const fileBtn = document.getElementById('btn-antix-files');
   if (!sel) return;
   try {
-    const resp = await fetch('/api/grub/ubuntu-versions');
+    const resp = await fetch('/api/grub/antix-versions');
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     sel.innerHTML = data.versions.map(v =>
@@ -1858,20 +1858,20 @@ async function loadUbuntuVersions() {
   } catch (e) {
     sel.innerHTML = '<option value="">バージョン一覧の取得に失敗しました</option>';
     document.getElementById('grub-iso-dl-status').className = 'status-msg show error';
-    document.getElementById('grub-iso-dl-status').textContent = `Ubuntuバージョン取得エラー: ${e.message}`;
+    document.getElementById('grub-iso-dl-status').textContent = `antiXバージョン取得エラー: ${e.message}`;
   }
 }
 
-async function loadUbuntuFiles() {
-  const version = document.getElementById('ubuntu-version-select').value;
-  const fileSel = document.getElementById('ubuntu-file-select');
+async function loadAntixFiles() {
+  const version = document.getElementById('antix-version-select').value;
+  const fileSel = document.getElementById('antix-file-select');
   const dlBtn = document.getElementById('btn-grub-iso-dl');
   if (!version || !fileSel) return;
   fileSel.innerHTML = '<option value="">読み込み中...</option>';
   fileSel.disabled = true;
   dlBtn.disabled = true;
   try {
-    const resp = await fetch(`/api/grub/ubuntu-files?version=${encodeURIComponent(version)}`);
+    const resp = await fetch(`/api/grub/antix-files?version=${encodeURIComponent(version)}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     fileSel.innerHTML = data.files.map(f =>
@@ -1882,12 +1882,12 @@ async function loadUbuntuFiles() {
   } catch (e) {
     fileSel.innerHTML = '<option value="">ファイル一覧の取得に失敗しました</option>';
     document.getElementById('grub-iso-dl-status').className = 'status-msg show error';
-    document.getElementById('grub-iso-dl-status').textContent = `Ubuntuファイル取得エラー: ${e.message}`;
+    document.getElementById('grub-iso-dl-status').textContent = `antiXファイル取得エラー: ${e.message}`;
   }
 }
 
-async function downloadUbuntuIso() {
-  const fileSel = document.getElementById('ubuntu-file-select');
+async function downloadAntixIso() {
+  const fileSel = document.getElementById('antix-file-select');
   const input = document.getElementById('grub-iso-dl-url');
   const statusEl = document.getElementById('grub-iso-dl-status');
   const btn = document.getElementById('btn-grub-iso-dl');
@@ -1904,7 +1904,7 @@ async function downloadUbuntuIso() {
   }
   btn.disabled = true;
   if (fileSel) fileSel.disabled = true;
-  const fileBtn = document.getElementById('btn-ubuntu-files');
+  const fileBtn = document.getElementById('btn-antix-files');
   if (fileBtn) fileBtn.disabled = true;
   statusEl.className = 'status-msg show info';
   statusEl.innerHTML = '<span class="spinner"></span> ダウンロードを開始しています...';

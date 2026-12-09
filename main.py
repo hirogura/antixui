@@ -45,7 +45,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.1.0")
+app = FastAPI(title="antiX-UI", version="1.2.0")
 
 
 @app.middleware("http")
@@ -6479,56 +6479,71 @@ async def _iso_download_worker(proc: asyncio.subprocess.Process, dest: str) -> N
         _iso_dl_proc = None
 
 
-_UBUNTU_RELEASES_BASE = "https://releases.ubuntu.com"
+_ANTIX_RELEASES_BASE = "https://sourceforge.net/projects/antix-linux/files/Final"
 
 
-@app.get("/api/grub/ubuntu-versions")
-async def ubuntu_versions():
-    """List available Ubuntu release versions from releases.ubuntu.com."""
-    url = f"{_UBUNTU_RELEASES_BASE}/"
+async def _sf_list_entries(url: str) -> list[tuple[str, str]]:
+    """SourceForge のファイル一覧ページから (名前, 種類d/f) の一覧を取得する。
+
+    ページ埋め込みの net.sf.files JSON を解析する
+    (antix-clonezilla の setup-clonezilla-iso.sh と同じ方式)。
+    """
+    req = urllib.request.Request(url, headers={"User-Agent": "antixui"})
+    resp = await asyncio.to_thread(
+        lambda: urllib.request.urlopen(req, timeout=30, context=_SSL_UNVERIFIED)
+    )
+    html = resp.read().decode("utf-8", errors="replace")
+    m = re.search(r"net\.sf\.files\s*=\s*(\{.*?\});", html, re.S)
+    if not m:
+        raise ValueError("SourceForge のファイル一覧を解析できませんでした")
+    data = json.loads(m.group(1))
+    out: list[tuple[str, str]] = []
+    for name, info in data.items():
+        typ = (info or {}).get("type") or ""
+        if typ in ("d", "f"):
+            out.append((name, typ))
+    return out
+
+
+@app.get("/api/grub/antix-versions")
+async def antix_versions():
+    """List available antiX release versions from SourceForge."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "antixui"})
-        resp = await asyncio.to_thread(
-            lambda: urllib.request.urlopen(req, timeout=15, context=_SSL_UNVERIFIED)
-        )
-        html = resp.read().decode("utf-8", errors="replace")
+        entries = await _sf_list_entries(f"{_ANTIX_RELEASES_BASE}/")
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"releases.ubuntu.comへの接続に失敗しました: {e}")
+        raise HTTPException(status_code=502, detail=f"SourceForge への接続に失敗しました: {e}")
     versions = []
-    for m in re.finditer(r'<a\s+href="(\d+(?:\.\d+){1,3})/">', html):
-        folder = m.group(1)
-        versions.append({"name": folder, "display": f"Ubuntu {folder}"})
-    seen = set()
-    unique = []
-    for v in versions:
-        if v["name"] not in seen:
-            seen.add(v["name"])
-            unique.append(v)
+    for name, typ in entries:
+        if typ != "d" or not name.startswith("antiX-"):
+            continue
+        folder = name
+        display = "antiX " + folder[len("antiX-"):]
+        versions.append({"name": folder, "display": display})
+
     def _ver_key(v):
-        parts = re.split(r"[.]", v["name"])
-        return [int(p) for p in parts if p.isdigit()]
-    unique.sort(key=_ver_key, reverse=True)
-    return {"versions": unique}
+        # antiX-26.1 -> [26, 1] / antiX-sid -> [-1] (数値版の後に並べる)
+        rest = v["name"][len("antiX-"):]
+        parts = [int(p) for p in re.split(r"[^0-9]+", rest) if p.isdigit()]
+        return parts if parts else [-1]
+
+    versions.sort(key=_ver_key, reverse=True)
+    return {"versions": versions}
 
 
-@app.get("/api/grub/ubuntu-files")
-async def ubuntu_files(version: str):
-    """List ISO files for a given Ubuntu release version."""
-    if not re.match(r"^\d+(?:\.\d+){1,3}$", version):
+@app.get("/api/grub/antix-files")
+async def antix_files(version: str):
+    """List ISO files for a given antiX release folder on SourceForge."""
+    if not re.fullmatch(r"antiX-[A-Za-z0-9._-]+", version or ""):
         raise HTTPException(status_code=400, detail="不正なバージョン指定です")
-    url = f"{_UBUNTU_RELEASES_BASE}/{version}/"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "antixui"})
-        resp = await asyncio.to_thread(
-            lambda: urllib.request.urlopen(req, timeout=15, context=_SSL_UNVERIFIED)
-        )
-        html = resp.read().decode("utf-8", errors="replace")
+        entries = await _sf_list_entries(f"{_ANTIX_RELEASES_BASE}/{version}/")
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"releases.ubuntu.comへの接続に失敗しました: {e}")
+        raise HTTPException(status_code=502, detail=f"SourceForge への接続に失敗しました: {e}")
     files = []
-    for m in re.finditer(r'<a\s+href="(ubuntu-[^"]+\.iso)"[^>]*>\s*\1\s*</a>', html):
-        name = m.group(1)
-        download_url = f"{_UBUNTU_RELEASES_BASE}/{version}/{name}"
+    for name, typ in entries:
+        if typ != "f" or not name.lower().endswith(".iso"):
+            continue
+        download_url = f"{_ANTIX_RELEASES_BASE}/{version}/{name}/download"
         files.append({"name": name, "download_url": download_url})
     files.sort(key=lambda f: f["name"])
     return {"files": files}
@@ -6551,7 +6566,11 @@ async def grub_iso_download(req: Request):
     if w["returncode"] != 0:
         return {"success": False, "message": "wget が見つかりません"}
 
-    fname = os.path.basename(urllib.parse.urlparse(url).path)
+    # SourceForge の .../file.iso/download 形式にも対応する (保存名は file.iso)
+    _url_path = urllib.parse.urlparse(url).path.rstrip("/")
+    if _url_path.endswith("/download"):
+        _url_path = _url_path[: -len("/download")]
+    fname = os.path.basename(_url_path)
     if not fname.lower().endswith(".iso"):
         return {"success": False, "message": "URLの末尾が.isoとなっている直接リンクを指定してください"}
     if any(ch in fname for ch in ('"', "'", "`", "\\", "$", ";", "&", "|", "<", ">")):

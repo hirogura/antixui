@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.1.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.2.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
