@@ -46,7 +46,65 @@ today_jst() { TZ=Asia/Tokyo date '+%Y-%m-%d'; }
 # --- antiX (IceWM/zzzfm) の壁紙に設定 ---
 # cron (root) からでも使えるよう、ユーザーの X セッションに対して
 # feh --bg-fill と zzzfm --set-wallpaper で適用する。
+# 加えて、ログイン時に desktop-session-wallpaper が読み直す
+# ~/.desktop-session/wallpaper-list.conf (現在デスクトップの行) と
+# wallpaper.conf の TYPE=static も更新する。これをしないと次回ログイン時に
+# 既定の壁紙で上書きされてしまう (一瞬だけ Bing 壁紙になって戻る症状)。
+run_as_user() {
+    if [ "$(id -u)" = "0" ]; then
+        sudo -u "$RUN_USER" "$@"
+    else
+        "$@"
+    fi
+}
+
+persist_wallpaper() {
+    local conf_dir="$RUN_HOME/.desktop-session"
+    local list_conf="$conf_dir/wallpaper-list.conf"
+    local main_conf="$conf_dir/wallpaper.conf"
+    local code="" num="0"
+    [ -f "$conf_dir/desktop-code.0" ] && code="$(head -n 1 "$conf_dir/desktop-code.0" 2>/dev/null | tr -d '[:space:]')"
+    if [ -z "$code" ]; then
+        local im="" wm=""
+        pgrep -u "$RUN_UID" -x zzzfm >/dev/null 2>&1 && im="zzz"
+        pgrep -u "$RUN_UID" -x spacefm >/dev/null 2>&1 && im="space"
+        pgrep -u "$RUN_UID" -x rox >/dev/null 2>&1 && im="rox"
+        local w
+        for w in icewm fluxbox jwm hlwm; do
+            if pgrep -u "$RUN_UID" -x "$w" >/dev/null 2>&1; then wm="$w"; break; fi
+        done
+        if [ -n "$im" ] && [ -n "$wm" ]; then
+            code="$im-$wm"
+        elif [ -n "$wm" ]; then
+            code="$wm"
+        fi
+    fi
+    if [ -n "$code" ] && [ -f "$list_conf" ]; then
+        if grep -q "^${code}=" "$list_conf" 2>/dev/null; then
+            run_as_user sed -i "s|^${code}=.*|${code}=${IMG_FILE}|" "$list_conf" 2>/dev/null || true
+        fi
+        # bare な <wm>= 行 (フォールバック用) も同じ壁紙に揃える
+        local wm_only="${code##*-}"
+        if [ "$wm_only" != "$code" ] && grep -q "^${wm_only}=" "$list_conf" 2>/dev/null; then
+            run_as_user sed -i "s|^${wm_only}=.*|${wm_only}=${IMG_FILE}|" "$list_conf" 2>/dev/null || true
+        fi
+    fi
+    # ファイラ側の保存値も揃える (zzzfm/spacefm の session ファイル)
+    local fmconf
+    for fmconf in "$RUN_HOME/.config/zzzfm/session" "$RUN_HOME/.config/spacefm/session"; do
+        if [ -f "$fmconf" ] && grep -q '^wallpaper=' "$fmconf" 2>/dev/null; then
+            run_as_user sed -i "s|^wallpaper=.*|wallpaper=${IMG_FILE}|" "$fmconf" 2>/dev/null || true
+        fi
+    done
+    # TYPE=random のままだとログイン時にランダム選択で上書きされるため static にする
+    if [ -f "$main_conf" ] && grep -q '^TYPE=' "$main_conf" 2>/dev/null; then
+        run_as_user sed -i 's|^TYPE=.*|TYPE=static|' "$main_conf" 2>/dev/null || true
+    fi
+}
+
 apply_wallpaper() {
+    # 永続化 (ログイン時の上書き防止) は X の有無にかかわらず行う
+    persist_wallpaper
     # X ソケットが上がるまで待つ (起動直後の cron 対策)
     if [ ! -e /tmp/.X11-unix/X0 ] && [ "$SESSION_WAIT" -gt 0 ] 2>/dev/null; then
         waited=0
@@ -61,16 +119,11 @@ apply_wallpaper() {
         return 0
     fi
     local xauth="$RUN_HOME/.Xauthority"
-    if [ "$(id -u)" = "0" ]; then
-        sudo -u "$RUN_USER" env DISPLAY=:0 XAUTHORITY="$xauth" feh --bg-fill "$IMG_FILE" 2>/dev/null || true
-        if pgrep -u "$RUN_UID" -x zzzfm >/dev/null 2>&1; then
-            sudo -u "$RUN_USER" env DISPLAY=:0 XAUTHORITY="$xauth" zzzfm --set-wallpaper "$IMG_FILE" 2>/dev/null || true
-        fi
-    else
-        DISPLAY=:0 XAUTHORITY="$xauth" feh --bg-fill "$IMG_FILE" 2>/dev/null || true
-        if pgrep -x zzzfm >/dev/null 2>&1; then
-            DISPLAY=:0 XAUTHORITY="$xauth" zzzfm --set-wallpaper "$IMG_FILE" 2>/dev/null || true
-        fi
+    run_as_user env DISPLAY=:0 XAUTHORITY="$xauth" feh --bg-fill "$IMG_FILE" 2>/dev/null || true
+    if pgrep -u "$RUN_UID" -x zzzfm >/dev/null 2>&1; then
+        run_as_user env DISPLAY=:0 XAUTHORITY="$xauth" zzzfm --set-wallpaper "$IMG_FILE" 2>/dev/null || true
+    elif pgrep -u "$RUN_UID" -x spacefm >/dev/null 2>&1; then
+        run_as_user env DISPLAY=:0 XAUTHORITY="$xauth" spacefm --set-wallpaper "$IMG_FILE" 2>/dev/null || true
     fi
     echo "ok: 壁紙を更新しました (ユーザー: $RUN_USER / 画像: $IMG_FILE)"
 }
