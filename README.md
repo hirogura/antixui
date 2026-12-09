@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.6.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v1.7.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
@@ -25,7 +25,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。`/diskmanager/` プロキシ経由で埋め込み表示 |
 | GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、WebからのISOダウンロード（進捗・キャンセル対応）、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)。ISOは `/iso` 内を検索します。「/iso 状態」カードでは /iso パーティションと ISO ファイルの状態を表示し、同梱の antix-resize でパーティション作成の計画確認/作成予約を行えます。Clonezilla のセットアップ関連 (検出表示/セットアップ/最新版ISO取得/解除) は「バックアップ/復元」タブの Clonezilla セットアップカードにまとめています |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページにプロキシ経由で埋め込み表示（別ポート不要） |
-| リモート操作 (xrdp) | xrdp + xorgxrdp の導入・有効化/無効化 (runitサービス登録) と RDP ログイン用ユーザー/パスワードの設定 (TCP 3389) |
+| リモート操作 | SelfRDP (IronRDP WASM) を内蔵し、このPCの画面 (xrdp 経由で 127.0.0.1:3389) をブラウザタブ内に表示・操作可能 (ユーザー名/パスワード/解像度指定、ペアリングリンクとパスワード確認にも対応)。あわせて xrdp + xorgxrdp の導入・有効化/無効化 (runitサービス登録、TLS 用 ssl-cert グループ付与を含む) と RDP ログイン用ユーザー/パスワードの設定も行えます。なお、このテスト環境では xrdp のログイン画面表示と認証までは確認できましたが、デスクトップセッションへの接続 (Xorg セッション確立) は xrdp 側の問題で失敗しました |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外設定、cronスケジュール設定。導入もWebから実施可能 |
 | アプリ/設定 | Google Chrome / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、NumLock有効化、トレイアイコン修復 (antiXアップデータ後の ibus/音量アイコン消え対策)、Bing壁紙 (feh/zzzfm)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |

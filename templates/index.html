@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.1.6.0</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.1.7.0</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -280,12 +280,19 @@
       <div class="terminal-header">
         <h1>リモート操作<span class="muted" style="font-size:0.8rem;margin-left:0.75rem;font-weight:400;">RDP (xrdp) / TCP 3389</span></h1>
         <div class="btn-group">
-          <button class="btn btn-secondary" onclick="loadRemoteDesktop()" title="インストール状態を再確認します">
+          <button class="btn btn-secondary" onclick="loadRemoteDesktopPage(); loadRemoteDesktop()" title="インストール状態を再確認します">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
             更新
           </button>
         </div>
       </div>
+      <h2>画面表示 (SelfRDP)</h2>
+      <div id="remotedesktop-status" class="status-msg"></div>
+      <div id="remotedesktop-container">
+        <p class="muted">読み込み中<span class="spinner"></span></p>
+      </div>
+
+      <h2>RDP サーバー (xrdp) 管理</h2>
       <div class="stat-card" style="margin-bottom:1rem;">
         <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
           <div style="flex:1;">

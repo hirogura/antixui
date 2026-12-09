@@ -46,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.6.0")
+app = FastAPI(title="antiX-UI", version="1.7.0")
 
 
 @app.middleware("http")
@@ -3205,6 +3205,155 @@ async def diskmanager_proxy(request: Request, asset_path: str):
 
 
 # ============================================================
+# 7.4 リモートデスクトップ画面表示: SelfRDP (IronRDP) を antiX-UI に内蔵
+# ============================================================
+# 同梱の SelfRDP の IronRDP WASM クライアントと
+# Devolutions Gateway をこの PC 専用 (接続先 127.0.0.1:3389 = xrdp) で動かす。
+# ブラウザからは antiX-UI の 3355 番だけを見せ、WASM ファイルの配信と
+# Gateway への WebSocket 中継を antiX-UI が行うため、公開ポートは増やさない。
+# SelfRDP 本体は 7171 (Gateway) / 7172 (制御 API) のループバックのみで動作する。
+SELFRDP_DIR = Path(get_primary_user()[1]) / "workspace" / "selfrdp" / "selfrdp-main"
+SELFRDP_LEGACY_DIR = Path("/opt/selfrdp")
+SELFRDP_ASSETS = SELFRDP_DIR / "iron-assets"
+SELFRDP_LEGACY_ASSETS = SELFRDP_LEGACY_DIR / "iron-assets"
+SELFRDP_CONTROL_URL = "http://127.0.0.1:7172"
+SELFRDP_GATEWAY_WS = "ws://127.0.0.1:7171/jet/rdp"
+SELFRDP_TARGET = "127.0.0.1"  # この PC 専用。UI からは変更できない。
+SELFRDP_SERVICES = ("devolutions-gateway", "selfrdp")  # runit サービス名
+
+
+def _selfrdp_installed() -> bool:
+    """SelfRDP のクライアント資産が配置されているか (旧インストール先も許容)。"""
+    return (
+        (SELFRDP_ASSETS / "pkg/ironrdp_web.js").is_file()
+        or (SELFRDP_LEGACY_ASSETS / "pkg/ironrdp_web.js").is_file()
+    )
+
+
+def _selfrdp_control_get(path: str) -> dict:
+    """SelfRDP の制御 API (127.0.0.1:7172) へ GET して JSON を返す。"""
+    with urllib.request.urlopen(SELFRDP_CONTROL_URL + path, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+@app.get("/api/remotedesktop/status")
+async def remotedesktop_status():
+    """インストール状態と、この PC のデスクトップユーザー名を返す。"""
+    installed = _selfrdp_installed()
+    active = False
+    if installed:
+        states = await asyncio.gather(*[svc_is_active(name) for name in SELFRDP_SERVICES])
+        active = all(states)
+    username, _home, _shell = get_primary_user()
+    return {
+        "installed": installed,
+        "active": active,
+        "user": username,
+        "target": SELFRDP_TARGET,
+    }
+
+
+@app.get("/api/remotedesktop/assets/{asset_path:path}")
+async def remotedesktop_asset(asset_path: str):
+    """IronRDP の WASM / JS を antiX-UI と同一オリジンで配信する。"""
+    if not _selfrdp_installed():
+        raise HTTPException(status_code=404, detail="SelfRDP is not installed")
+    assets = (
+        SELFRDP_ASSETS
+        if (SELFRDP_ASSETS / "pkg/ironrdp_web.js").is_file()
+        else SELFRDP_LEGACY_ASSETS
+    )
+    base = assets.resolve()
+    target = (base / asset_path).resolve()
+    if target != base and base not in target.parents:
+        raise HTTPException(status_code=404, detail="invalid asset path")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="asset not found")
+    suffix = target.suffix.lower()
+    media_type = {
+        ".js": "text/javascript",
+        ".wasm": "application/wasm",
+    }.get(suffix) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return FileResponse(
+        target,
+        media_type=media_type,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@app.get("/api/remotedesktop/token")
+async def remotedesktop_token():
+    """この PC 宛の RDP 用 ASSOCIATION トークンを SelfRDP から取得する。"""
+    try:
+        data = await asyncio.to_thread(
+            _selfrdp_control_get,
+            "/api/rdp-token?host=" + urllib.parse.quote(SELFRDP_TARGET),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SelfRDP制御APIに接続できません: {exc}")
+    if not data.get("ok"):
+        raise HTTPException(status_code=502, detail=data.get("message", "トークン取得に失敗しました"))
+    return {"ok": True, "token": data["token"]}
+
+
+@app.get("/api/remotedesktop/probe")
+async def remotedesktop_probe():
+    """この PC の RDP 方式を固定判定する (UI では方式を選ばせない)。"""
+    try:
+        data = await asyncio.to_thread(
+            _selfrdp_control_get,
+            "/api/probe?host=" + urllib.parse.quote(SELFRDP_TARGET),
+        )
+        return {"ok": bool(data.get("ok")), "credssp": bool(data.get("credssp", True))}
+    except Exception:
+        return {"ok": False, "credssp": True}
+
+
+@app.websocket("/ws/remotedesktop/jet")
+async def remotedesktop_jet(websocket: WebSocket):
+    """IronRDP の RDCleanPath WebSocket をローカルの Gateway へ双方向中継する。"""
+    await websocket.accept()
+    try:
+        async with websockets.connect(SELFRDP_GATEWAY_WS, max_size=None, open_timeout=10) as gateway:
+            async def browser_to_gateway():
+                while True:
+                    message = await websocket.receive()
+                    if message["type"] == "websocket.disconnect":
+                        break
+                    data = message.get("bytes")
+                    if data is not None:
+                        await gateway.send(data)
+                    elif message.get("text") is not None:
+                        await gateway.send(message["text"])
+
+            async def gateway_to_browser():
+                async for message in gateway:
+                    if isinstance(message, bytes):
+                        await websocket.send_bytes(message)
+                    else:
+                        await websocket.send_text(message)
+
+            tasks = [
+                asyncio.create_task(browser_to_gateway()),
+                asyncio.create_task(gateway_to_browser()),
+            ]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            for task in done:
+                if not task.cancelled() and task.exception():
+                    raise task.exception()
+    except Exception as exc:
+        logging.warning("remotedesktop WebSocket relay: %s", exc)
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+
+# ============================================================
 # 7.x リモートデスクトップ: RDP (xrdp) / antiX (runit) 版
 # ============================================================
 # 旧 antixui の xrdp 実装を現行サービス抽象化に合わせて移植したもの。
@@ -3390,6 +3539,9 @@ async def remote_desktop_set(req: Request):
                     "message": "runit サービスの作成に失敗しました: "
                                + (r["stderr"] or r["stdout"]).strip()[:500],
                     **status}
+        # TLS 用の snakeoil 鍵 (/etc/ssl/private) を xrdp ユーザーが読めるよう ssl-cert グループへ入れる
+        # (無いと key.pem が読めず平文 RDP になり、TLS 必須のクライアント (IronRDP 等) が接続できない)
+        await run_cmd(_sudo("usermod -aG ssl-cert xrdp >/dev/null 2>&1 || true"), timeout=60)
         # パッケージ postinst が init スクリプトで起動している場合は二重起動を避ける
         await run_cmd(_sudo("/etc/init.d/xrdp stop >/dev/null 2>&1 || true"), timeout=60)
         r = await svc_enable(RDP_SERVICE, timeout=120)
@@ -3442,6 +3594,33 @@ async def remote_desktop_credentials(req: Request):
     created = False
     if not pw:
         r = await run_cmd(_sudo(f"useradd -m -U -s /bin/bash {shlex.quote(username)}"), timeout=120)
+        if r["returncode"] != 0 and "subordinate" in (r["stderr"] or ""):
+            # サブ UID 範囲を自動割り当てできない環境向け: 未使用範囲を
+            # /etc/subuid・/etc/subgid へ追記してから再試行する
+            try:
+                _ends = [0]
+                for _f in ("/etc/subuid", "/etc/subgid"):
+                    try:
+                        for _line in Path(_f).read_text(encoding="utf-8", errors="replace").splitlines():
+                            _p = _line.split(":")
+                            if len(_p) == 3:
+                                _ends.append(int(_p[1]) + int(_p[2]))
+                    except (OSError, ValueError):
+                        pass
+                _start = max(_ends)
+                _entry = f"{username}:{_start}:65536"
+                await run_cmd(_sudo(f"sh -c " + shlex.quote(
+                    f"grep -q '^{username}:' /etc/subuid || printf '%s\n' '{_entry}' >> /etc/subuid; "
+                    f"grep -q '^{username}:' /etc/subgid || printf '%s\n' '{_entry}' >> /etc/subgid")), timeout=30)
+                # 失敗した useradd がグループだけ残している場合は消してから再試行する
+                await run_cmd(_sudo(f"groupdel {shlex.quote(username)} >/dev/null 2>&1 || true"), timeout=30)
+                r = await run_cmd(_sudo(f"useradd -m -U -s /bin/bash {shlex.quote(username)}"), timeout=120)
+            except Exception:
+                pass
+        if r["returncode"] != 0:
+            # 最終フォールバック: -U なしで作り直す
+            await run_cmd(_sudo(f"groupdel {shlex.quote(username)} >/dev/null 2>&1 || true"), timeout=30)
+            r = await run_cmd(_sudo(f"useradd -m -s /bin/bash {shlex.quote(username)}"), timeout=120)
         if r["returncode"] != 0:
             return {"success": False,
                     "message": "ユーザーの作成に失敗しました: " + (r["stderr"] or r["stdout"]).strip()[:500],
