@@ -4378,7 +4378,7 @@ def _sync_ts_cron(schedule: dict) -> None:
     def write_cron(path: str, line: str) -> None:
         if _write_file_root_safe(path, _ts_cron_content(line, stop)):
             subprocess.run(
-                _sudo(f"chown root:root '{path}' && chmod 644 '{path}'"),
+                f"{_sudo('chown root:root ' + shlex.quote(path))} && {_sudo('chmod 644 ' + shlex.quote(path))}",
                 shell=True, capture_output=True, timeout=15,
             )
 
@@ -4881,7 +4881,7 @@ async def _install_single_app(key: str) -> dict:
             return {"success": False, "output": "\n".join(logs)[-3000:]}
         if not await _step(_sudo(f"echo '{EDGE_REPO_LIST}' > /etc/apt/sources.list.d/microsoft-edge.list")):
             return {"success": False, "output": "\n".join(logs)[-3000:]}
-        if not await _step(_sudo("apt-get update && apt-get install -y microsoft-edge-stable"), timeout=1800):
+        if not await _step(f"{_sudo('apt-get update')} && {_sudo('apt-get install -y microsoft-edge-stable')}", timeout=1800):
             return {"success": False, "output": "\n".join(logs)[-3000:]}
         return {"success": True, "output": "\n".join(logs)[-3000:]}
     elif key == "thunderbird":
