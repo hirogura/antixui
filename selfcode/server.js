@@ -153,6 +153,15 @@ try {
   console.error(`[selfcode] BEACON_DATA_DIR を作成できませんでした: ${BEACON_DATA_DIR} (${e.message})`);
 }
 
+// 設定保存先 (SELFCODE_CONFIG_DIR) も起動時に確保しておく。
+// 保存のたびに mkdir する作りでもあるが、権限不足 (EACCES) は初回の保存まで
+// 表面化しないため、ここで早期に警告を出す (対処はディレクトリの所有権修正)。
+try {
+  fs.mkdirSync(SELFCODE_CONFIG_DIR, { recursive: true });
+} catch (e) {
+  console.error(`[selfcode] SELFCODE_CONFIG_DIR を作成できませんでした: ${SELFCODE_CONFIG_DIR} (${e.message})`);
+}
+
 const app = express();
 app.use(express.json({ limit: "64mb" }));
 

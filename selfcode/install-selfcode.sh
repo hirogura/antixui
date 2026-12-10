@@ -38,8 +38,11 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 DEFAULT_DIR="$TARGET_HOME/workspace/selfcode/selfcode-main"
+# selfcode のデータ置き場（server.js の SELFCODE_DATA_DIR 既定値と合わせる。環境変数で上書き可）
+SELFCODE_DATA_DIR="${SELFCODE_DATA_DIR:-$TARGET_HOME/workspace/selfcode/data}"
+SELFCODE_CONFIG_DIR="${SELFCODE_CONFIG_DIR:-$SELFCODE_DATA_DIR/config}"
 # beacon.sh (Agent Beacon) のデータ置き場。BEACON_DATA_DIR 環境変数で上書き可（sudo -E で引き継ぎ）
-BEACON_DATA_DIR="${BEACON_DATA_DIR:-$TARGET_HOME/workspace/selfcode/data/beacon}"
+BEACON_DATA_DIR="${BEACON_DATA_DIR:-$SELFCODE_DATA_DIR/beacon}"
 
 # ---- 引数解析 ----
 INSTALL_DIR="$DEFAULT_DIR"
@@ -69,6 +72,38 @@ die()  { printf '\033[1;31m[install]\033[0m %s\n' "$*" >&2; exit 1; }
 # root でなければ sudo 経由で実行する
 maybe_sudo() {
   if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+# sudo 経由で作成したファイル/ディレクトリは root 所有になるため、サービスを
+# 実行するプライマリユーザー所有に戻す。root 所有のままだと、ユーザーで動く
+# サービスが設定データの保存時に EACCES (mkdir .../data/config 等) になる。
+fix_ownership() {
+  local target grp
+  [ -n "$PRIMARY_USER" ] || return 0
+  grp="$(id -gn "$PRIMARY_USER" 2>/dev/null || echo "$PRIMARY_USER")"
+  for target in "$@"; do
+    if [ -e "$target" ]; then
+      maybe_sudo chown -R "$PRIMARY_USER:$grp" "$target"
+    fi
+  done
+}
+
+# 対象の親ディレクトリの所有権だけを直す (再帰はしない)。
+# 共有システムディレクトリ (例: /srv) の所有権まで変えないよう、$TARGET_HOME 配下に限る。
+fix_parent_ownership() {
+  local target parent grp
+  [ -n "$PRIMARY_USER" ] || return 0
+  grp="$(id -gn "$PRIMARY_USER" 2>/dev/null || echo "$PRIMARY_USER")"
+  for target in "$@"; do
+    parent="$(dirname "$target")"
+    case "$parent" in
+      "$TARGET_HOME"/*)
+        if [ -e "$parent" ]; then
+          maybe_sudo chown "$PRIMARY_USER:$grp" "$parent"
+        fi
+        ;;
+    esac
+  done
 }
 
 # ---- 前提条件チェック（Ubuntu/Debian と Arch/CachyOS を自動判別） ----
@@ -174,14 +209,45 @@ if [ ! -f "$INSTALL_DIR/node_modules/node-pty/build/Release/pty.node" ]; then
   die "node-pty のビルドに失敗しました。ビルドツール (base-devel / build-essential, python3) を確認して再実行してください"
 fi
 
+# ---- データ置き場の準備（サービス起動前に作成する） ----
+# beacon.sh (Agent Beacon) のデータ置き場と selfcode 自身の設定データ置き場。
+# beacon CLI 自体は selfcode アプリ上の「AI設定 → beacon.sh」カードからオンデマンドで
+# インストールできるため、ここでは収集データの置き場作成と環境変数の永続化のみ行う。
+# サービス起動後に作成すると、起動直後の保存処理と競合して root 所有ディレクトリを
+# 作ってしまうため、必ずサービス登録・起動より前に行う。
+maybe_sudo mkdir -p "$BEACON_DATA_DIR" "$SELFCODE_CONFIG_DIR"
+info "beacon.sh データ置き場を確保しました: $BEACON_DATA_DIR"
+info "selfcode 設定データ置き場を確保しました: $SELFCODE_CONFIG_DIR"
+# /etc/environment に永続化（systemd / シェルの両方で BEACON_DATA_DIR を参照できるようにする）
+if [ -d /etc ]; then
+  if grep -q '^BEACON_DATA_DIR=' /etc/environment 2>/dev/null; then
+    info "BEACON_DATA_DIR を /etc/environment で更新中..."
+    maybe_sudo sed -i "s|^BEACON_DATA_DIR=.*|BEACON_DATA_DIR=$BEACON_DATA_DIR|" /etc/environment
+  else
+    info "BEACON_DATA_DIR を /etc/environment に永続化中..."
+    maybe_sudo sh -c "printf 'BEACON_DATA_DIR=%s\n' '$BEACON_DATA_DIR' >> /etc/environment"
+  fi
+fi
+
+# ---- 所有権をプライマリユーザーに戻す ----
+# clone / コピー / npm install / mkdir を sudo で行うため、インストール先も
+# データ置き場も root 所有になりがちである。サービスはプライマリユーザーで
+# 動く (runit の setpriv 参照) ため root 所有のままだと設定・メモ等の保存時に
+# EACCES: permission denied, mkdir '.../data/config' となる。
+# 既存の root 所有データがある環境でも、再実行すればここでまとめて直る。
+fix_ownership "$INSTALL_DIR" "$SELFCODE_DATA_DIR" "$SELFCODE_CONFIG_DIR" "$BEACON_DATA_DIR"
+fix_parent_ownership "$INSTALL_DIR" "$SELFCODE_DATA_DIR"
+
 # ---- runit サービス登録（自動 / antiX） ----
 # systemd ユニット (selfcode.service) の代わりに /etc/sv/selfcode/run を生成し、
 # /etc/service/selfcode へリンクする。起動ユーザーはプライマリユーザー。
 # (このスクリプトが非 root で実行された場合は sudo 経由で登録する)
 register_selfcode_runit() {
-  local node_bin beacon_dir
+  local node_bin beacon_dir config_dir data_dir
   node_bin="$(command -v node)"
   beacon_dir="$BEACON_DATA_DIR"
+  config_dir="$SELFCODE_CONFIG_DIR"
+  data_dir="$SELFCODE_DATA_DIR"
   info "runit サービス (selfcode) を登録中..."
   maybe_sudo mkdir -p /etc/sv/selfcode
   maybe_sudo tee /etc/sv/selfcode/run >/dev/null <<EOF
@@ -192,6 +258,8 @@ export HOME="$TARGET_HOME"
 export PORT=3339
 export HOST=127.0.0.1
 export BEACON_DATA_DIR="$beacon_dir"
+export SELFCODE_DATA_DIR="$data_dir"
+export SELFCODE_CONFIG_DIR="$config_dir"
 exec setpriv --reuid=$PRIMARY_USER --regid=$PRIMARY_USER --init-groups --inh-caps=-all \
   "$node_bin" "$INSTALL_DIR/server.js" >>/var/log/selfcode.log 2>&1
 EOF
@@ -206,22 +274,6 @@ if [ -d /etc/sv ] && command -v sv >/dev/null 2>&1; then
   register_selfcode_runit
 else
   warn "runit (/etc/sv) が見つかりません。手動起動は README.md を参照してください。"
-fi
-
-# ---- beacon.sh (Agent Beacon) のデータ置き場と環境変数の準備 ----
-# beacon CLI 自体は selfcode アプリ上の「AI設定 → beacon.sh」カードからオンデマンドで
-# インストールできるため、ここでは収集データの置き場作成と環境変数の永続化のみ行う。
-maybe_sudo mkdir -p "$BEACON_DATA_DIR"
-info "beacon.sh データ置き場を確保しました: $BEACON_DATA_DIR"
-# /etc/environment に永続化（systemd / シェルの両方で BEACON_DATA_DIR を参照できるようにする）
-if [ -d /etc ]; then
-  if grep -q '^BEACON_DATA_DIR=' /etc/environment 2>/dev/null; then
-    info "BEACON_DATA_DIR を /etc/environment で更新中..."
-    maybe_sudo sed -i "s|^BEACON_DATA_DIR=.*|BEACON_DATA_DIR=$BEACON_DATA_DIR|" /etc/environment
-  else
-    info "BEACON_DATA_DIR を /etc/environment に永続化中..."
-    maybe_sudo sh -c "printf 'BEACON_DATA_DIR=%s\n' '$BEACON_DATA_DIR' >> /etc/environment"
-  fi
 fi
 
 # ---- Tailscale serve（自動設定。ubuntu-UI 経由では不要なためスキップ可） ----
@@ -271,6 +323,7 @@ cat <<EOF
 $BROWSER_LINE
 $SCOPE_LINE$SERVE_HINT
  beacon データ  : $BEACON_DATA_DIR (BEACON_DATA_DIR)
+ 設定データ     : $SELFCODE_CONFIG_DIR (SELFCODE_CONFIG_DIR)
 
  ログ           : /var/log/selfcode.log
  停止/再起動    : sudo env SVDIR=/etc/service sv stop|restart selfcode
