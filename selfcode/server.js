@@ -3995,10 +3995,15 @@ wss.on("connection", (ws, req) => {
       broadcast({ type: "started", cmd, cwd: dir, installing: true });
       return;
     }
-    // シェル経由で起動して、シェルの初始化（profile 読み込み・PATH 設定）を行う。
+    // シェル経由で起動して、シェルの初期化（profile 読み込み・PATH 設定）を行う。
     // これにより、opencode の内部シェルも正しく動作する。
+    // ただしログインシェルは /etc/profile で PATH を上書きするため、環境変数で
+    // 渡した PATH（~/.opencode/bin 等）は失われる。非対話ログインでは ~/.bashrc の
+    // PATH 設定も効かないため（opencode: command not found の原因）、
+    // プロファイル読み込み後に PATH を再設定してから exec する。
     const userShell = process.env.SHELL || (fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh");
-    spawnTermProc(dir, userShell, ["-l", "-c", full], execUser);
+    const toolPathPrefix = [userHome + "/.opencode/bin", userHome + "/.local/bin", userHome + "/.kilo/bin"].join(":");
+    spawnTermProc(dir, userShell, ["-l", "-c", `export PATH=${shq(toolPathPrefix)}:"$PATH"; exec ${full}`], execUser);
     rec.cmd = cmd;
     broadcast({ type: "started", cmd, cwd: dir });
   }
