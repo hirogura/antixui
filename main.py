@@ -3668,9 +3668,11 @@ BACKUP_ENTRY_BEGIN = "# BEGIN antixui-backup-auto"
 BACKUP_ENTRY_END = "# END antixui-backup-auto"
 BACKUP_LABEL = "Clonezilla Auto Backup (antixui)"
 RESTORE_LABEL = "Clonezilla Auto Restore (antixui)"
-IMAGE_PREFIX_FALLBACK = "ubuntu"
-# Legacy cloneauto helper (only read for IMAGE_PREFIX compatibility)
-LEGACY_RESTORE_CMD = "/usr/local/sbin/clonezilla-restore"
+# バックアップイメージのフォルダ名は antix-YYYY-MM-DD 形式 (生成用プレフィックス)
+IMAGE_PREFIX = "antix"
+# 旧 ubuntu-UI 時代のイメージ名。生成には使わないが、復元一覧・復元対象には残す
+LEGACY_IMAGE_PREFIX = "ubuntu"
+IMAGE_PREFIXES = (IMAGE_PREFIX, LEGACY_IMAGE_PREFIX)
 
 
 def _validate_block_device(device: str) -> str:
@@ -3706,19 +3708,6 @@ async def _list_clonezilla_partitions() -> list[dict]:
     if r["returncode"] != 0:
         raise HTTPException(status_code=500, detail=r["stderr"] or "lsblk failed")
     return _parse_lsblk_partitions(r["stdout"])
-
-
-def _clonezilla_image_prefix() -> str:
-    """Read IMAGE_PREFIX from a legacy cloneauto helper if present (default: ubuntu)."""
-    try:
-        with open(LEGACY_RESTORE_CMD, encoding="utf-8", errors="replace") as f:
-            txt = f.read()
-        m = re.search(r'^for d in "\\?\$SRC_MNT"/([A-Za-z0-9._-]+)-\*; do', txt, re.M)
-        if m:
-            return m.group(1)
-    except OSError:
-        pass
-    return IMAGE_PREFIX_FALLBACK
 
 
 async def _find_clonezilla_iso() -> str | None:
@@ -3854,15 +3843,16 @@ async def _ensure_grub_saved() -> str:
 async def _list_clonezilla_images(device: str) -> list[str]:
     """List Clonezilla image directories on the given partition.
 
-    Mirrors the image listing of clonezilla-restore (glob `<prefix>-*`,
-    directories only) so indexes match.
+    Mirrors the image listing of clonezilla-restore (glob `antix-*` and the
+    legacy `ubuntu-*`, directories only) so indexes match.
     Temporarily mounts the partition read-only when it is not mounted.
     """
     check = await run_cmd(f"test -b {device}", timeout=5)
     if check["returncode"] != 0:
         raise HTTPException(status_code=400, detail=f"{device} is not a block device")
 
-    prefix = _clonezilla_image_prefix()
+    # 生成用 (antix-*) に加え、旧形式 (ubuntu-*) も復元できるよう一覧に含める
+    names = " -o ".join(f"-name '{p}-*'" for p in IMAGE_PREFIXES)
 
     mnt_r = await run_cmd(f"findmnt -n -o TARGET --source {device} | head -1", timeout=5)
     src_mnt = mnt_r["stdout"].strip()
@@ -3880,7 +3870,7 @@ async def _list_clonezilla_images(device: str) -> list[str]:
         src_mnt = tmp_dir
     try:
         ls = await run_cmd(
-            f"find {src_mnt} -maxdepth 1 -type d -name '{prefix}-*' -printf '%f\\n' | LC_ALL=C sort",
+            f"find {src_mnt} -maxdepth 1 -type d \\( {names} \\) -printf '%f\\n' | LC_ALL=C sort",
             timeout=15,
         )
         return [line.strip() for line in ls["stdout"].splitlines() if line.strip()]
@@ -4027,7 +4017,7 @@ async def backup_images(req: Request):
     data = await _get_json(req)
     device = _validate_block_device(data.get("device", "").strip())
     images = await _list_clonezilla_images(device)
-    return {"images": images, "prefix": _clonezilla_image_prefix()}
+    return {"images": images, "prefix": IMAGE_PREFIX}
 
 
 @app.post("/api/backup/run")
@@ -4063,7 +4053,7 @@ async def backup_run(req: Request):
             detail=f"/iso パーティション ({iso_src}) のUUIDを取得できませんでした",
         )
 
-    prefix = _clonezilla_image_prefix()
+    prefix = IMAGE_PREFIX
     targets = await _system_target_parts()
     if not targets:
         raise HTTPException(
@@ -4085,7 +4075,8 @@ async def backup_run(req: Request):
         label = RESTORE_LABEL
         if not image:
             raise HTTPException(status_code=400, detail="image is required")
-        if not re.fullmatch(rf"{re.escape(prefix)}-[A-Za-z0-9._-]+", image):
+        image_prefixes = "|".join(re.escape(p) for p in IMAGE_PREFIXES)
+        if not re.fullmatch(rf"(?:{image_prefixes})-[A-Za-z0-9._-]+", image):
             raise HTTPException(status_code=400, detail="invalid image name")
         images = await _list_clonezilla_images(device)
         if image not in images:

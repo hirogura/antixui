@@ -25,6 +25,8 @@ export LC_ALL=C
 
 ISO_MOUNT="${ISO_MOUNT:-/iso}"
 IMAGE_PREFIX="${IMAGE_PREFIX:-antix}"
+# 旧 ubuntu-UI 時代のイメージ名。生成には使わないが、復元一覧・復元対象には残す
+LEGACY_IMAGE_PREFIX="${LEGACY_IMAGE_PREFIX:-ubuntu}"
 GRUB_CUSTOM="/etc/grub.d/40_custom"
 GRUB_DEFAULT_FILE="/etc/default/grub"
 GRUB_BACKUP_DIR="/root/grub-backups"
@@ -149,10 +151,17 @@ list_images() {
         IMG_MNT="$TMPMNT"
     fi
     IMAGES=()
-    local d
-    for d in "$IMG_MNT"/${IMAGE_PREFIX}-*; do
-        [[ -d "$d" ]] || continue
-        IMAGES+=("$(basename "$d")")
+    # 生成用 (antix-*) に加え、旧形式 (ubuntu-*) も復元できるよう一覧に含める
+    local -a prefixes=("$IMAGE_PREFIX")
+    if [[ "$LEGACY_IMAGE_PREFIX" != "$IMAGE_PREFIX" ]]; then
+        prefixes+=("$LEGACY_IMAGE_PREFIX")
+    fi
+    local pfx d
+    for pfx in "${prefixes[@]}"; do
+        for d in "$IMG_MNT"/${pfx}-*; do
+            [[ -d "$d" ]] || continue
+            IMAGES+=("$(basename "$d")")
+        done
     done
 }
 
@@ -293,7 +302,7 @@ do_restore() {
     local src="$SELECTED_DEV"
 
     list_images "$src"
-    ((${#IMAGES[@]} > 0)) || die "${src} に ${IMAGE_PREFIX}-* のバックアップイメージが見つかりません"
+    ((${#IMAGES[@]} > 0)) || die "${src} に ${IMAGE_PREFIX}-* / ${LEGACY_IMAGE_PREFIX}-* のバックアップイメージが見つかりません"
 
     echo "==> リストアするバックアップイメージを選択してください:"
     local i sel
@@ -308,7 +317,7 @@ do_restore() {
         echo "無効な番号です。もう一度入力してください。"
     done
     local img="${IMAGES[$((sel - 1))]}"
-    [[ "$img" =~ ^${IMAGE_PREFIX}-[A-Za-z0-9._-]+$ ]] || die "不正なイメージ名です: ${img}"
+    [[ "$img" =~ ^(${IMAGE_PREFIX}|${LEGACY_IMAGE_PREFIX})-[A-Za-z0-9._-]+$ ]] || die "不正なイメージ名です: ${img}"
 
     echo
     echo "===== リストア内容 (対象パーティションは上書きされます) ====="
