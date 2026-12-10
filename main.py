@@ -5396,6 +5396,38 @@ async def ventoyui_install():
 # ここでは状態参照 (ユーザー解決 / URL / パスワード / ペアリンク発行 /
 # サービス再起動) だけを扱う。秘密情報はログに出さず UI にだけ返す。
 OPENCODE_DESKTOP_SERVE_PORT = 3379
+OPENCODE_DESKTOP_LOCAL_PORT = 49374
+
+
+async def _opencode_desktop_serve_configured() -> bool:
+    """Tailscale Serve の 3379 番が設定されているか (設定先は問わない)。"""
+    ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
+    try:
+        cfg = json.loads(ts["stdout"])
+        tcp = (cfg.get("TCP") or {}).get(str(OPENCODE_DESKTOP_SERVE_PORT))
+        web = any(f":{OPENCODE_DESKTOP_SERVE_PORT}" in name
+                  for name in (cfg.get("Web") or {}))
+        return bool(tcp or web)
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        return False
+
+
+async def _ensure_opencode_desktop_serve() -> tuple[bool, str]:
+    """3379 番の Serve を 49374 へ向けて設定する (冪等)。戻り値は (成功, 失敗時の詳細)。
+
+    インストールはターミナルで実行するため、処理の途中で閉じられたり失敗したり
+    すると Serve だけ未設定のまま残ることがある (「開く」で初めて分かる)。
+    そのため URL 取得やペア発行の前にここで設定し直す。
+    """
+    if await _opencode_desktop_serve_configured():
+        return True, ""
+    cmd = (f"{_sudo('tailscale serve --bg')} --https={OPENCODE_DESKTOP_SERVE_PORT} "
+           f"http://127.0.0.1:{OPENCODE_DESKTOP_LOCAL_PORT}")
+    r = await run_cmd(cmd, timeout=30)
+    if r["returncode"] == 0 and await _opencode_desktop_serve_configured():
+        return True, ""
+    detail = ((r["stderr"] or r["stdout"] or "").strip().splitlines() or [""])[-1]
+    return False, detail
 
 
 def _as_user_cmd(username: str, cmd: str) -> str:
@@ -5461,6 +5493,15 @@ def _opencode_bin() -> str:
 async def opencode_desktop_pair():
     """Web UI サインイン用のペアリングリンクを発行する (1回限り・5分で失効)。"""
     username, home, _shell = get_primary_user()
+    ok, detail = await _ensure_opencode_desktop_serve()
+    if not ok:
+        message = (f"Tailscale Serve の {OPENCODE_DESKTOP_SERVE_PORT} 番を設定できませんでした。"
+                   f"手動で `sudo tailscale serve --bg --https={OPENCODE_DESKTOP_SERVE_PORT} "
+                   f"http://127.0.0.1:{OPENCODE_DESKTOP_LOCAL_PORT}` を実行するか、"
+                   "「OpenCode Desktopをインストール」を再実行してください。")
+        if detail:
+            message += f" ({detail})"
+        return {"success": False, "message": message}
     base = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
     if not base:
         return {"success": False,
@@ -5501,21 +5542,21 @@ async def opencode_desktop_password():
 
 @app.get("/api/opencode-desktop/url")
 async def opencode_desktop_url():
-    """Tailscale Serve 経由の OpenCode Web UI URL を返す。"""
-    # Serve が未設定のときに URL だけ返すと、ブラウザで
-    # 「このサーバーにアクセスできません」になって原因が分からない。
-    ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
-    try:
-        cfg = json.loads(ts["stdout"])
-        tcp = (cfg.get("TCP") or {}).get(str(OPENCODE_DESKTOP_SERVE_PORT))
-        web = any(f":{OPENCODE_DESKTOP_SERVE_PORT}" in name
-                  for name in (cfg.get("Web") or {}))
-        if not tcp and not web:
-            return {"success": False,
-                    "message": f"Tailscale Serve の {OPENCODE_DESKTOP_SERVE_PORT} 番が設定されていません。"
-                               "「OpenCode Desktopをインストール」を再実行してください。"}
-    except (json.JSONDecodeError, AttributeError, TypeError):
-        pass  # 設定を読めない場合はホスト名から URL を返す (従来動作)
+    """Tailscale Serve 経由の OpenCode Web UI URL を返す。
+
+    Serve が未設定のときに URL だけ返すと、ブラウザで
+    「このサーバーにアクセスできません」になって原因が分からないため、
+    未設定なら設定し直してから URL を返す。
+    """
+    ok, detail = await _ensure_opencode_desktop_serve()
+    if not ok:
+        message = (f"Tailscale Serve の {OPENCODE_DESKTOP_SERVE_PORT} 番を設定できませんでした。"
+                   f"手動で `sudo tailscale serve --bg --https={OPENCODE_DESKTOP_SERVE_PORT} "
+                   f"http://127.0.0.1:{OPENCODE_DESKTOP_LOCAL_PORT}` を実行するか、"
+                   "「OpenCode Desktopをインストール」を再実行してください。")
+        if detail:
+            message += f" ({detail})"
+        return {"success": False, "message": message}
 
     url = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
     if not url:

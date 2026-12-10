@@ -4028,6 +4028,7 @@ async function installOpenCodeDesktop() {
     'sudo ln -sfn /etc/sv/opencode /etc/service/opencode',
     'if ss -ltn "sport = :49374" 2>/dev/null | grep -q ":49374"; then echo "ポート 49374 は既に待ち受け中です。既存のサービスを利用します (runit 側はポートが空くと引き継ぎます)。" && sudo env SVDIR=/etc/service sv start opencode || true; else sudo env SVDIR=/etc/service sv restart opencode; fi',
     'sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374',
+    'if sudo tailscale serve status | grep -q ":3379"; then echo "[antixui] Tailscale Serve 3379 を確認しました"; else echo "[antixui] ERROR: Tailscale Serve 3379 の設定に失敗しました。手動で実行してください: sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374"; fi',
     'sudo tailscale serve status',
   ].join('\n') + '\n';
 
