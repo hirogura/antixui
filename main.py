@@ -5323,11 +5323,22 @@ async def ventoyui_install():
     logs: list[str] = []
     if not (VENTOY_UI_SRC / "app.py").is_file():
         return {"success": False, "message": "同梱の Ventoy-UI ソースが見つかりません"}
+    # _sudo() は先頭のコマンドにしか sudo を付けないため、複合コマンド全体を
+    # 包むと mkdir だけが root 所有ディレクトリを作成し、sudo なしの cp が
+    # 書き込めずに失敗する (初回インストール時)。そのため各コマンドを個別に
+    # sudo し、配置後にプライマリユーザーへ所有権を戻す。これにより、過去の
+    # 失敗で root 所有のまま残った配置先でも再試行で配置できる。
+    _username, _home, _shell = get_primary_user()
+    try:
+        _pw = pwd.getpwnam(_username)
+        _owner = f"{_pw.pw_uid}:{_pw.pw_gid}"
+    except KeyError:
+        _owner = _username
     r = await run_cmd(
-        _sudo(
-            f"mkdir -p {shlex.quote(str(VENTOY_UI_DIR))} && "
-            f"cp -a {shlex.quote(str(VENTOY_UI_SRC))}/. {shlex.quote(str(VENTOY_UI_DIR))}/"
-        ),
+        f"{_sudo(f'mkdir -p {shlex.quote(str(VENTOY_UI_DIR))}')}"
+        f" && {_sudo(f'cp -a {shlex.quote(str(VENTOY_UI_SRC))}/. {shlex.quote(str(VENTOY_UI_DIR))}/')}"
+        f" && {_sudo(f'chown -R {shlex.quote(_owner)} {shlex.quote(str(VENTOY_UI_DIR))}')}"
+        f" && {_sudo(f'chown {shlex.quote(_owner)} {shlex.quote(str(VENTOY_UI_DIR.parent))}')}",
         timeout=300,
     )
     logs.append((r["stdout"] or r["stderr"]).strip())
