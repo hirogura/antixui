@@ -5695,6 +5695,223 @@ async def lid_switch_set(req: Request):
     return {"success": True, "message": msg, **_lid_switch_state()}
 
 
+# --- 8.6.1 画面の自動消灯を無効にする (antiX desktop-session: SCREEN_BLANK_TIME) ---
+# desktop-session はログイン時に最後に SCREEN_BLANK_TIME を xset へ反映するため、
+# 永続化はユーザー設定ファイルの SCREEN_BLANK_TIME="0" で行う。
+SCREEN_BLANK_GLOBAL_FILE = "/etc/desktop-session/desktop-session.conf"
+
+
+def _read_text_safe(path) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _screen_blank_value(text: str) -> str | None:
+    """設定ファイル本文から SCREEN_BLANK_TIME の有効値(最後の非コメント行)を返す。"""
+    val: str | None = None
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r'^SCREEN_BLANK_TIME\s*=\s*"?([^"\s#;]+)"?', s)
+        if m:
+            val = m.group(1).strip() or None
+    return val
+
+
+def _screen_blank_content(text: str, new_value: str = "0") -> str:
+    """SCREEN_BLANK_TIME 行を置換/追加した desktop-session.conf 本文を返す。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    replaced = False
+    for line in lines:
+        if not replaced and re.match(r"^\s*#?\s*SCREEN_BLANK_TIME\s*=", line):
+            out.append(f'SCREEN_BLANK_TIME="{new_value}"')
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f'SCREEN_BLANK_TIME="{new_value}"')
+    content = "\n".join(out)
+    if not content.endswith("\n"):
+        content += "\n"
+    return content
+
+
+def _screen_blank_state() -> dict:
+    """現在の画面自動消灯設定を返す。enabled は SCREEN_BLANK_TIME!=0 の場合 True。"""
+    _username, home, _shell = get_primary_user()
+    user_text = _read_text_safe(Path(home) / ".desktop-session" / "desktop-session.conf")
+    user_value = _screen_blank_value(user_text)
+    effective = user_value
+    if effective is None:
+        effective = _screen_blank_value(_read_text_safe(SCREEN_BLANK_GLOBAL_FILE))
+    enabled = effective is None or effective != "0"
+    if effective == "0":
+        detail = "無効 (SCREEN_BLANK_TIME=0。次回ログインから画面が自動で消えなくなります)"
+    elif effective is not None:
+        detail = f"有効 (SCREEN_BLANK_TIME={effective}秒で画面が消灯します)"
+    else:
+        detail = "未設定 (desktop-session の既定設定で画面が消灯します)"
+    return {
+        "enabled": enabled,
+        "blank_time": effective,
+        "detail": detail,
+    }
+
+
+async def _write_user_text_file(path: Path, content: str, username: str) -> tuple[bool, str]:
+    """プライマリユーザー所有のファイルを書き込む。root 起動時は所有者も合わせる。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, str(exc)
+    ok, err = await _write_root_file(str(path), content)
+    if not ok:
+        return False, err
+    if IS_ROOT:
+        try:
+            pw = pwd.getpwnam(username)
+            os.chown(path.parent, pw.pw_uid, pw.pw_gid)
+            os.chown(path, pw.pw_uid, pw.pw_gid)
+        except (KeyError, OSError):
+            pass
+    return True, ""
+
+
+@app.get("/api/system/screen-blank")
+async def screen_blank_status():
+    """画面の自動消灯設定の状態を返す。"""
+    return _screen_blank_state()
+
+
+@app.post("/api/system/screen-blank/disable")
+async def screen_blank_disable():
+    """画面の自動消灯を無効にする (SCREEN_BLANK_TIME=0 + 現在の画面へ即時適用を試行)。"""
+    username, home, _shell = get_primary_user()
+    conf_path = Path(home) / ".desktop-session" / "desktop-session.conf"
+    user_text = _read_text_safe(conf_path)
+    base_text = user_text if user_text.strip() else _read_text_safe(SCREEN_BLANK_GLOBAL_FILE)
+    content = _screen_blank_content(base_text, "0")
+    ok, err = await _write_user_text_file(conf_path, content, username)
+    if not ok:
+        return {"success": False, "message": f"設定ファイルの更新に失敗しました: {err}"}
+    notes: list[str] = []
+    if os.path.exists("/tmp/.X11-unix/X0"):
+        script = (
+            f"export DISPLAY=:0 XAUTHORITY={shlex.quote(str(Path(home) / '.Xauthority'))}; "
+            "xset s off && xset s noblank && xset dpms 0 0 0"
+        )
+        r = await run_cmd(_as_user_cmd(username, f"bash -c {shlex.quote(script)}"), timeout=10)
+        notes.append(
+            "現在の画面にも即時適用しました。"
+            if r["returncode"] == 0
+            else "現在の画面への即時適用は失敗しました (次回ログイン時に反映されます)。"
+        )
+    else:
+        notes.append("次回ログイン時に反映されます。")
+    msg = "画面の自動消灯を無効にしました。" + "".join(notes)
+    return {"success": True, "message": msg, **_screen_blank_state()}
+
+
+# --- 8.6.2 自動サスペンドを無効にする (antiX: suspend_if_idle) ---
+# antiX コントロールセンターの「自動サスペンドを有効にする」は
+# ~/.desktop-session/startup へ suspend_if_idle <分> & を登録し常駐させる。
+# 無効化は startup 行のコメントアウトと、起動中プロセスの停止の両方が必要。
+def _auto_suspend_startup_entries(text: str) -> list[tuple[str, str | None]]:
+    """startup 本文から有効な suspend_if_idle 行と指定分(あれば)を返す。"""
+    entries: list[tuple[str, str | None]] = []
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*suspend_if_idle(?:\s+(\d+))?\b", line)
+        if m:
+            entries.append((line.strip(), m.group(1)))
+    return entries
+
+
+def _auto_suspend_disabled_content(text: str) -> str:
+    """有効な suspend_if_idle 行だけをコメントアウトした startup 本文を返す。"""
+    out: list[str] = []
+    for line in text.splitlines():
+        m = re.match(r"^\s*(suspend_if_idle\b.*)$", line)
+        if m:
+            out.append(f"# {m.group(1).strip()}")
+        else:
+            out.append(line)
+    content = "\n".join(out)
+    if text.endswith("\n") and not content.endswith("\n"):
+        content += "\n"
+    return content
+
+
+async def _auto_suspend_state() -> dict:
+    """現在の自動サスペンド設定を返す (startup 登録と起動中プロセスの両方を確認)。"""
+    _username, home, _shell = get_primary_user()
+    startup_path = Path(home) / ".desktop-session" / "startup"
+    entries = _auto_suspend_startup_entries(_read_text_safe(startup_path))
+    startup_active = bool(entries)
+    minutes = entries[0][1] if entries else None
+    r = await run_cmd("pgrep -af '^/bin/bash /usr/local/bin/suspend_if_idle'", timeout=5)
+    running = r["returncode"] == 0 and bool(r["stdout"].strip())
+    enabled = startup_active or running
+    if startup_active and running:
+        detail = f"有効 (startup 登録: suspend_if_idle {minutes or '?'} / 現在起動中)"
+    elif startup_active:
+        detail = f"有効 (startup 登録: suspend_if_idle {minutes or '?'} / 次回ログインから有効)"
+    elif running:
+        detail = "有効 (現在のセッションで suspend_if_idle が起動中。次回ログインでは起動しません)"
+    else:
+        detail = "無効 (suspend_if_idle の登録・起動はありません)"
+    return {
+        "enabled": enabled,
+        "running": running,
+        "startup_active": startup_active,
+        "minutes": minutes,
+        "detail": detail,
+    }
+
+
+@app.get("/api/system/auto-suspend")
+async def auto_suspend_status():
+    """自動サスペンドの状態を返す。"""
+    return await _auto_suspend_state()
+
+
+@app.post("/api/system/auto-suspend/disable")
+async def auto_suspend_disable():
+    """自動サスペンドを無効にする (起動中プロセス停止 + startup 行コメントアウト)。"""
+    username, home, _shell = get_primary_user()
+    before = await _auto_suspend_state()
+    startup_path = Path(home) / ".desktop-session" / "startup"
+    if startup_path.exists():
+        text = _read_text_safe(startup_path)
+        new_text = _auto_suspend_disabled_content(text)
+        if new_text != text:
+            ok, err = await _write_user_text_file(startup_path, new_text, username)
+            if not ok:
+                return {"success": False, "message": f"startup ファイルの更新に失敗しました: {err}"}
+    # 現在のセッションで起動中の suspend_if_idle を止める (プロセスが無ければ無視)。
+    await run_cmd(_as_user_cmd(username, "killall -q suspend_if_idle"), timeout=10)
+    await run_cmd(
+        _as_user_cmd(username, "pkill -f '^/bin/bash /usr/local/bin/suspend_if_idle'"),
+        timeout=10,
+    )
+    await asyncio.sleep(0.5)
+    state = await _auto_suspend_state()
+    if state["enabled"]:
+        return {
+            "success": False,
+            "message": "自動サスペンドを停止できませんでした。状態を確認してください。",
+            **state,
+        }
+    if before["enabled"]:
+        msg = "自動サスペンドを無効にしました。現在のセッションの suspend_if_idle を停止し、次回ログイン以降も起動しません。"
+    else:
+        msg = "自動サスペンドは既に無効でした。"
+    return {"success": True, "message": msg, **state}
+
+
 # --- 8.7 セキュリティ設定 (SSH) ---
 # SSH の 22 番ポートは Tailscale のアドレス範囲からのみ許可するか、
 # サービスごと無効化する。

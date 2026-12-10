@@ -1002,6 +1002,40 @@
         </div>
       </div>
 
+      <div class="stat-card" style="margin-bottom:1rem;">
+        <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
+          <div style="flex:1;">
+            <div style="display:flex;align-items:center;gap:0.5rem;">
+              <span style="font-weight:600;">画面の自動消灯を無効にする</span>
+              <span id="screen-blank-badge"><span class="badge badge-other">確認中...</span></span>
+            </div>
+            <div class="muted" style="font-size:0.78rem;">一定時間操作がないと画面が消える自動消灯 (DPMS / スクリーンセーバー) を無効にします (desktop-session の SCREEN_BLANK_TIME=0 に設定し、可能な場合は現在の画面にも即時適用します)。</div>
+            <div class="muted" id="screen-blank-detail" style="font-size:0.78rem;"></div>
+          </div>
+        </div>
+        <div id="screen-blank-status" class="status-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
+          <button class="btn btn-primary" id="btn-screen-blank-disable" onclick="disableScreenBlank()">無効にする</button>
+        </div>
+      </div>
+
+      <div class="stat-card" style="margin-bottom:1rem;">
+        <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
+          <div style="flex:1;">
+            <div style="display:flex;align-items:center;gap:0.5rem;">
+              <span style="font-weight:600;">自動サスペンドを無効にする</span>
+              <span id="auto-suspend-badge"><span class="badge badge-other">確認中...</span></span>
+            </div>
+            <div class="muted" style="font-size:0.78rem;">一定時間アイドルが続くとPC本体をサスペンドさせる自動サスペンド (suspend_if_idle) を無効にします。現在起動中の監視プロセスを停止し、次回ログイン以降も起動しないようにします。</div>
+            <div class="muted" id="auto-suspend-detail" style="font-size:0.78rem;"></div>
+          </div>
+        </div>
+        <div id="auto-suspend-status" class="status-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
+          <button class="btn btn-primary" id="btn-auto-suspend-disable" onclick="disableAutoSuspend()">無効にする</button>
+        </div>
+      </div>
+
       <h2>セキュリティ</h2>
       <div class="stat-card" style="margin-bottom:1rem;">
         <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">

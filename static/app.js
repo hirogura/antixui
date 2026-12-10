@@ -3416,6 +3416,8 @@ async function loadAppsPage() {
   await loadAppsShortcuts();
   await loadVentoyUI();
   await loadLidSwitch();
+  await loadScreenBlank();
+  await loadAutoSuspend();
   await loadBingWallpaper();
   await loadSecuritySettings();
 }
@@ -4717,6 +4719,145 @@ async function setLidSwitch(enable) {
   } finally {
     if (btnEnable) btnEnable.disabled = false;
     if (btnDisable) btnDisable.disabled = false;
+  }
+}
+
+// --- 設定: 画面の自動消灯を無効にする (antiX desktop-session: SCREEN_BLANK_TIME) ---
+async function loadScreenBlank() {
+  const badgeEl = document.getElementById('screen-blank-badge');
+  const detailEl = document.getElementById('screen-blank-detail');
+  const statusEl = document.getElementById('screen-blank-status');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
+  if (detailEl) detailEl.textContent = '';
+  if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
+  try {
+    const resp = await fetch('/api/system/screen-blank');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    renderScreenBlank(data);
+  } catch (e) {
+    badgeEl.innerHTML = '<span class="badge badge-other">不明</span>';
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `状態取得エラー: ${e.message}`;
+    }
+  }
+}
+
+function renderScreenBlank(data) {
+  const badgeEl = document.getElementById('screen-blank-badge');
+  const detailEl = document.getElementById('screen-blank-detail');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = data.enabled
+    ? '<span class="badge badge-active">有効</span>'
+    : '<span class="badge badge-other">無効</span>';
+  if (detailEl) detailEl.textContent = data.detail || '';
+}
+
+async function disableScreenBlank() {
+  const statusEl = document.getElementById('screen-blank-status');
+  const btn = document.getElementById('btn-screen-blank-disable');
+  if (!confirm('画面の自動消灯を無効にしますか？\ndesktop-session の SCREEN_BLANK_TIME=0 に設定し、可能な場合は現在の画面にも即時適用します。')) return;
+  if (btn) btn.disabled = true;
+  if (statusEl) {
+    statusEl.className = 'status-msg show info';
+    statusEl.innerHTML = '<span class="spinner"></span> 設定を適用中...';
+  }
+  try {
+    const resp = await fetch('/api/system/screen-blank/disable', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (data.success) {
+      if (statusEl) {
+        statusEl.className = 'status-msg show success';
+        statusEl.textContent = data.message || '設定を適用しました。';
+      }
+      renderScreenBlank(data);
+      showStatus(data.message || '設定を適用しました', 'success');
+    } else {
+      if (statusEl) {
+        statusEl.className = 'status-msg show error';
+        statusEl.textContent = data.message || '設定に失敗しました。';
+      }
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `エラー: ${e.message}`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// --- 設定: 自動サスペンドを無効にする (antiX: suspend_if_idle) ---
+async function loadAutoSuspend() {
+  const badgeEl = document.getElementById('auto-suspend-badge');
+  const detailEl = document.getElementById('auto-suspend-detail');
+  const statusEl = document.getElementById('auto-suspend-status');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
+  if (detailEl) detailEl.textContent = '';
+  if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
+  try {
+    const resp = await fetch('/api/system/auto-suspend');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    renderAutoSuspend(data);
+  } catch (e) {
+    badgeEl.innerHTML = '<span class="badge badge-other">不明</span>';
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `状態取得エラー: ${e.message}`;
+    }
+  }
+}
+
+function renderAutoSuspend(data) {
+  const badgeEl = document.getElementById('auto-suspend-badge');
+  const detailEl = document.getElementById('auto-suspend-detail');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = data.enabled
+    ? '<span class="badge badge-active">有効</span>'
+    : '<span class="badge badge-other">無効</span>';
+  if (detailEl) detailEl.textContent = data.detail || '';
+}
+
+async function disableAutoSuspend() {
+  const statusEl = document.getElementById('auto-suspend-status');
+  const btn = document.getElementById('btn-auto-suspend-disable');
+  if (!confirm('自動サスペンドを無効にしますか？\n現在の suspend_if_idle プロセスを停止し、次回ログイン以降も起動しないようにします。手動サスペンドは影響を受けません。')) return;
+  if (btn) btn.disabled = true;
+  if (statusEl) {
+    statusEl.className = 'status-msg show info';
+    statusEl.innerHTML = '<span class="spinner"></span> 設定を適用中...';
+  }
+  try {
+    const resp = await fetch('/api/system/auto-suspend/disable', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (data.success) {
+      if (statusEl) {
+        statusEl.className = 'status-msg show success';
+        statusEl.textContent = data.message || '設定を適用しました。';
+      }
+      renderAutoSuspend(data);
+      showStatus(data.message || '設定を適用しました', 'success');
+    } else {
+      if (statusEl) {
+        statusEl.className = 'status-msg show error';
+        statusEl.textContent = data.message || '設定に失敗しました。';
+        if (data.detail) renderAutoSuspend(data);
+      }
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `エラー: ${e.message}`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
