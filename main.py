@@ -46,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="1.10.0")
+app = FastAPI(title="antiX-UI", version="3.0.0")
 
 
 @app.middleware("http")
@@ -5065,16 +5065,22 @@ async def apps_install(req: Request):
     return {"success": success, "results": results, "message": summary}
 
 
-# --- デスクトップショートカット (.desktop をデスクトップへコピー) ---
+# --- デスクトップショートカット ---
+# 記事スクリプト (https://hirogura.com/post/75470) と同じ表示にするため、
+# 元の .desktop をそのままコピーせず、短い Name と短い日本語 Comment の
+# 最小形式で生成する (Exec/Icon/Categories は元ファイルから継承する)。
+# そのままコピーすると Name=Network config ("Connman") や
+# Name=Web browser ("GoogleChrome") のような英語名に GenericName や
+# 長い Comment が付き、デスクトップ表示がスクリプト作成時と異なる。
 SHORTCUT_DEFS: dict[str, dict] = {
-    "google-chrome": {"label": "Google Chrome", "candidates": ["google-chrome.desktop"]},
-    "microsoft-edge": {"label": "Microsoft Edge", "candidates": ["microsoft-edge.desktop", "microsoft-edge-stable.desktop", "com.microsoft.Edge.desktop"]},
-    "thunderbird": {"label": "Thunderbird", "candidates": ["thunderbird.desktop", "org.mozilla.Thunderbird.desktop", "thunderbird_thunderbird.desktop"]},
-    "libreoffice-calc": {"label": "LibreOffice Calc", "candidates": ["libreoffice-calc.desktop", "org.libreoffice.calc.desktop"]},
-    "libreoffice-writer": {"label": "LibreOffice Writer", "candidates": ["libreoffice-writer.desktop", "org.libreoffice.writer.desktop"]},
-    "libreoffice-impress": {"label": "LibreOffice Impress", "candidates": ["libreoffice-impress.desktop", "org.libreoffice.impress.desktop"]},
-    "vlc": {"label": "VLC", "candidates": ["vlc.desktop"]},
-    "wifi-settings": {"label": "Wi-Fi設定 (ConnMan/cmst)", "candidates": ["cmst.desktop"]},
+    "google-chrome": {"label": "Google Chrome", "name": "Google Chrome", "comment": "ウェブブラウザ", "exec_line": "/usr/bin/google-chrome-stable %U", "icon": "google-chrome", "categories": "Network;WebBrowser;", "candidates": ["google-chrome.desktop"]},
+    "microsoft-edge": {"label": "Microsoft Edge", "name": "Microsoft Edge", "comment": "ウェブブラウザ", "exec_line": "microsoft-edge-stable %U", "icon": "microsoft-edge", "categories": "Network;WebBrowser;", "candidates": ["microsoft-edge.desktop", "microsoft-edge-stable.desktop", "com.microsoft.Edge.desktop"]},
+    "thunderbird": {"label": "Thunderbird", "name": "Thunderbird", "comment": "メーラー", "exec_line": "thunderbird %U", "icon": "thunderbird", "categories": "Network;Email;", "candidates": ["thunderbird.desktop", "org.mozilla.Thunderbird.desktop", "thunderbird_thunderbird.desktop"]},
+    "libreoffice-calc": {"label": "LibreOffice Calc", "name": "LibreOffice Calc", "comment": "スプレッドシート", "exec_line": "libreoffice --calc %U", "icon": "libreoffice-calc", "categories": "Office;Spreadsheet;", "candidates": ["libreoffice-calc.desktop", "org.libreoffice.calc.desktop"]},
+    "libreoffice-writer": {"label": "LibreOffice Writer", "name": "LibreOffice Writer", "comment": "文書作成", "exec_line": "libreoffice --writer %U", "icon": "libreoffice-writer", "categories": "Office;WordProcessor;", "candidates": ["libreoffice-writer.desktop", "org.libreoffice.writer.desktop"]},
+    "libreoffice-impress": {"label": "LibreOffice Impress", "name": "LibreOffice Impress", "comment": "プレゼンテーション", "exec_line": "libreoffice --impress %U", "icon": "libreoffice-impress", "categories": "Office;Presentation;", "candidates": ["libreoffice-impress.desktop", "org.libreoffice.impress.desktop"]},
+    "vlc": {"label": "VLC", "name": "VLC media player", "comment": "メディアプレイヤー", "exec_line": "vlc %U", "icon": "vlc", "categories": "AudioVideo;Player;", "candidates": ["vlc.desktop"]},
+    "wifi-settings": {"label": "Wi-Fi設定", "name": "Wi-Fi設定", "comment": "無線LANの設定", "exec_line": "cmst", "icon": "preferences-system-network", "categories": "Settings;", "candidates": ["cmst.desktop"]},
     "shutdown": {"label": "シャットダウン", "candidates": []},
     "reboot": {"label": "再起動", "candidates": []},
 }
@@ -5161,6 +5167,78 @@ def _find_desktop_source(candidates: list[str], home: str) -> str | None:
     return fallback
 
 
+def _shortcut_dest_path(desktop_dir: str, key: str) -> str:
+    """ショートカット名は記事スクリプトと同じファイル名にする。
+
+    例: cmst.desktop ではなく wifi-settings.desktop、
+    org.libreoffice.calc.desktop ではなく libreoffice-calc.desktop。
+    """
+    return os.path.join(desktop_dir, key + ".desktop")
+
+
+def _desktop_entry_plain_fields(path: str) -> dict[str, str]:
+    """[Desktop Entry] の言語なしキー (Name= 等) のみを取得する。
+
+    Name[ja]= / GenericName / Comment[...] などは取得しない。
+    次のセクション ([Desktop Action ...] 等) の Exec= 等と混ざらないよう、
+    2つ目のセクションで打ち切る。
+    """
+    fields: dict[str, str] = {}
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return fields
+    in_entry = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            if in_entry:
+                break
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if not in_entry or not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if "[" in key:  # 言語付きキー (Name[ja]= 等) は使わない
+            continue
+        fields.setdefault(key, value.strip())
+    return fields
+
+
+def _build_shortcut_content(key: str, spec: dict, src: str | None) -> str:
+    """記事スクリプトと同じ最小形式の .desktop 内容を作る。
+
+    Name (短い表示名) と Comment は spec の固定値とし、
+    Exec/Icon/Categories だけ元の .desktop から継承する (無い項目は
+    spec の既定値)。localized な Name/GenericName/Comment や
+    NoDisplay=true、Actions 等は出力しない。
+    """
+    fields = _desktop_entry_plain_fields(src) if src else {}
+    exec_line = fields.get("Exec") or str(spec.get("exec_line") or "")
+    if not exec_line:
+        raise ValueError(f"{key}: Exec を取得できませんでした")
+    icon = fields.get("Icon") or str(spec.get("icon") or "")
+    categories = fields.get("Categories") or str(spec.get("categories") or "")
+    if categories and not categories.endswith(";"):
+        categories += ";"
+    lines = [
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name={spec.get('name') or spec.get('label') or key}",
+    ]
+    comment = str(spec.get("comment") or "")
+    if comment:
+        lines.append(f"Comment={comment}")
+    lines.append(f"Exec={exec_line}")
+    if icon:
+        lines.append(f"Icon={icon}")
+    lines.append("Terminal=false")
+    if categories:
+        lines.append(f"Categories={categories}")
+    return "\n".join(lines) + "\n"
+
+
 def _chown_user(path: str, username: str) -> None:
     try:
         pw = pwd.getpwnam(username)
@@ -5182,12 +5260,12 @@ async def apps_shortcuts_list():
         src_path = await asyncio.to_thread(_find_desktop_source, spec["candidates"], home)
         if key in SHORTCUT_GENERATED:
             src_path = src_path or key + ".desktop"
-        dest = os.path.join(desktop_dir, os.path.basename(src_path)) if src_path else ""
+        dest = _shortcut_dest_path(desktop_dir, key)
         items.append({
             "key": key,
             "label": spec["label"],
             "source_found": bool(src_path),
-            "created": bool(dest) and os.path.isfile(dest),
+            "created": os.path.isfile(dest),
             "dest": dest,
         })
     return {"desktop_dir": desktop_dir, "shortcuts": items}
@@ -5216,17 +5294,29 @@ async def apps_shortcuts_create(req: Request):
             if not src and key not in SHORTCUT_GENERATED:
                 results[key] = {"success": False, "message": ".desktop ファイルが見つかりません (アプリ未インストールの可能性)"}
                 continue
-            dest = os.path.join(desktop_dir, os.path.basename(src)) if src else os.path.join(desktop_dir, key + ".desktop")
+            dest = _shortcut_dest_path(desktop_dir, key)
+            # 旧方式で作成した (元ファイル名のままの) ショートカット。
+            # 例: wifi-settings.desktop ではなく cmst.desktop。
+            legacy_dest = os.path.join(desktop_dir, os.path.basename(src)) if src else dest
 
             def _copy() -> None:
                 if key in SHORTCUT_GENERATED and not src:
                     with open(dest, "w", encoding="utf-8") as fh:
                         fh.write(SHORTCUT_GENERATED[key])
                 else:
-                    import shutil as _shutil
-                    _shutil.copyfile(src, dest)
+                    # 元ファイルをそのままコピーせず、記事スクリプトと
+                    # 同じ最小形式で書き出す (英語名・長い説明を持ち込まない)。
+                    with open(dest, "w", encoding="utf-8") as fh:
+                        fh.write(_build_shortcut_content(key, spec, src))
                 os.chmod(dest, 0o755)
                 _chown_user(dest, username)
+                # 旧方式のショートカットが残っていると英語名のアイコンが
+                # 並んで表示されるため、作り直しのついでに取り除く。
+                if legacy_dest != dest and os.path.isfile(legacy_dest):
+                    try:
+                        os.remove(legacy_dest)
+                    except OSError:
+                        pass
 
             def _mark_trusted() -> None:
                 # GNOME (desktop-icons-ng) は metadata::trusted が無いと
