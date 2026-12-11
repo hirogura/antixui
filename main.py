@@ -5486,9 +5486,257 @@ async def ventoyui_install():
 # runit サービス (/etc/service/opencode) + Tailscale Serve (HTTPS:3379)
 # で公開する。インストール自体はターミナルから同梱手順で実行する。
 # ここでは状態参照 (ユーザー解決 / URL / パスワード / ペアリンク発行 /
-# サービス再起動) だけを扱う。秘密情報はログに出さず UI にだけ返す。
+# サービス再起動) と健全化 (応答しないサービスの自動再起動、旧 run
+# スクリプトの自動移行) を扱う。秘密情報はログに出さず UI にだけ返す。
 OPENCODE_DESKTOP_SERVE_PORT = 3379
 OPENCODE_DESKTOP_LOCAL_PORT = 49374
+# runit サービス (/etc/sv/opencode/run) の版マーカー。旧形式のスクリプトを
+# 検出してウォッチドッグ版へ自動移行するために使う (static/app.js と共通)。
+OPENCODE_DESKTOP_RUN_MARKER = "# antixui-managed v2"
+_OPENCODE_DESKTOP_LOCK = asyncio.Lock()
+
+
+def _opencode_desktop_run_script(username: str, home: str, uid: int) -> str:
+    """OpenCode Desktop の runit 用 run スクリプトを返す (要バリデーション済み入力)。
+
+    記事の手順のスクリプトとの違い:
+    - XDG_RUNTIME_DIR を未ログイン時でも用意する (自動起動時に環境が揃わず
+      固まる問題を避ける) ほか、D-Bus ソケットがあればセッションを指定する。
+    - ポートを握る既存インスタンスが健全なら引き継ぎ待ち、応答しない場合は
+      プロセスを確認のうえ終了させて引き継ぐ。
+    - 自分の子プロセス (serve --service) を背景起動して HTTP 応答を監視し、
+      起動後も応答しなければ再起動する (手動「再起動」なしで回復する)。
+    static/app.js の installOpenCodeDesktop() が生成するスクリプトと同内容。
+    """
+    lines = [
+        "#!/bin/sh",
+        OPENCODE_DESKTOP_RUN_MARKER + ": OpenCode Desktop の runit サービス (起動監視 + 自動復旧)",
+        "# 従来の「ポートが空くまで待って exec」は、応答しない既存プロセスや",
+        "# 待ち受けないまま固まった子プロセスを回復できず、再起動のたびに",
+        "# UI の「再起動」ボタンが必要になっていた。子プロセスを背景起動して",
+        "# HTTP 応答を監視し、異常時は終了させて再起動することで自己回復させる。",
+        "exec 2>&1",
+        f"export HOME={home}",
+        'export PATH="$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
+        f"U_UID={uid}",
+        f"U_NAME={username}",
+        'RT="/run/user/$U_UID"',
+        'if [ ! -d "$RT" ]; then',
+        'mkdir -p "$RT" 2>/dev/null && chown "$U_NAME:$U_NAME" "$RT" 2>/dev/null || true',
+        "fi",
+        'export XDG_RUNTIME_DIR="$RT"',
+        '[ -S "$RT/bus" ] && export DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus"',
+        f"BIN={home}/.opencode/bin/opencode",
+        'if [ ! -x "$BIN" ]; then',
+        'for c in "$HOME/.local/bin/opencode" /usr/local/bin/opencode /usr/bin/opencode; do',
+        'if [ -x "$c" ]; then BIN="$c"; break; fi',
+        "done",
+        "fi",
+        f"PORT={OPENCODE_DESKTOP_LOCAL_PORT}",
+        'RPID=""',
+        "on_term() {",
+        'if [ -n "$RPID" ]; then',
+        'kill -TERM "$RPID" 2>/dev/null',
+        "_i=0",
+        'while kill -0 "$RPID" 2>/dev/null && [ "$_i" -lt 5 ]; do sleep 1; _i=$((_i + 1)); done',
+        "fi",
+        "exit 0",
+        "}",
+        "trap on_term TERM INT",
+        'port_listening() { ss -ltn 2>/dev/null | grep -q ":$PORT"; }',
+        "http_alive() {",
+        "if command -v curl >/dev/null 2>&1; then",
+        'code=$(curl -s -o /dev/null -w "%{http_code}" -m 3 "http://127.0.0.1:$PORT/api/info" 2>/dev/null)',
+        '[ -n "$code" ] && [ "$code" != "000" ]',
+        "else",
+        "port_listening",
+        "fi",
+        "}",
+        "stop_holders() {",
+        'for p in $(ss -ltnp 2>/dev/null | grep ":$PORT" | grep -o "pid=[0-9]*" | cut -d= -f2 | sort -u); do',
+        'cmd=$(xargs -0 -a "/proc/$p/cmdline" echo 2>/dev/null)',
+        'case "$cmd" in',
+        '*opencode*serve*)',
+        'echo "opencode: 応答しない既存プロセス (pid $p) を終了して引き継ぎます"',
+        'kill -TERM "$p" 2>/dev/null; sleep 3; kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null',
+        ";;",
+        '*) echo "opencode: ポート $PORT を使用中のプロセス (pid $p) は opencode ではないため終了しません: $cmd" ;;',
+        "esac",
+        "done",
+        "}",
+        "# 既存インスタンスがポートを握っている間は健全性を見て待つ (引き継ぎ)。",
+        "# 応答しない状態が続けば終了させてから自分のインスタンスを起動する。",
+        "bad=0",
+        "while port_listening; do",
+        "if http_alive; then bad=0; else",
+        "bad=$((bad + 1))",
+        'echo "opencode: ポート $PORT の既存インスタンスが応答しません ($bad/4)"',
+        "fi",
+        'if [ "$bad" -ge 4 ]; then stop_holders; bad=0; fi',
+        "sleep 3",
+        "done",
+        "START=$(date +%s)",
+        'setpriv --reuid="$U_NAME" --regid="$U_NAME" --clear-groups "$BIN" serve --service &',
+        "RPID=$!",
+        'echo "opencode: serve --service を起動しました (pid $RPID)"',
+        "# 健全な時も wait でブロックせず、定期的に HTTP 応答を確認し続ける",
+        "# (子プロセスが固まっても検知して再起動できるようにする)。",
+        "bad_since=0",
+        "while :; do",
+        'if ! kill -0 "$RPID" 2>/dev/null; then',
+        'wait "$RPID"; rc=$?',
+        'echo "opencode: serve --service が終了しました (rc=$rc)"',
+        "now=$(date +%s)",
+        "if [ $((now - START)) -lt 5 ]; then sleep 5; fi",
+        'exit "$rc"',
+        "fi",
+        "if http_alive; then",
+        "bad_since=0",
+        "else",
+        "now=$(date +%s)",
+        'if [ "$bad_since" = "0" ]; then bad_since=$now; fi',
+        'if [ $((now - bad_since)) -ge 45 ]; then',
+        'echo "opencode: 45秒以上応答がないため再起動します (pid $RPID)"',
+        'kill -TERM "$RPID" 2>/dev/null; sleep 5',
+        'kill -0 "$RPID" 2>/dev/null && kill -KILL "$RPID" 2>/dev/null',
+        'wait "$RPID" 2>/dev/null',
+        "exit 1",
+        "fi",
+        "fi",
+        "sleep 3",
+        "done",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _opencode_desktop_healthy_sync(timeout: float = 2.0) -> bool:
+    """127.0.0.1:49374 が HTTP 応答を返すか (401 等のエラー応答も生存扱い)。"""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{OPENCODE_DESKTOP_LOCAL_PORT}/api/info", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read(1)
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+async def _opencode_desktop_healthy() -> bool:
+    return await asyncio.to_thread(_opencode_desktop_healthy_sync)
+
+
+async def _opencode_desktop_wait_healthy(seconds: int = 25) -> bool:
+    for _ in range(seconds):
+        if await _opencode_desktop_healthy():
+            return True
+        await asyncio.sleep(1)
+    return await _opencode_desktop_healthy()
+
+
+async def _opencode_desktop_restart_service() -> dict:
+    """OpenCode サービスを再起動する (runit があればそちら、無ければ CLI)。"""
+    username, home, _shell = get_primary_user()
+    if os.path.lexists("/etc/service/opencode"):
+        r = await run_cmd(
+            f"{_sudo('env SVDIR=' + RUNIT_SERVICE_DIR + ' sv')} restart opencode", timeout=60)
+        output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
+        if r["returncode"] != 0:
+            return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。", "output": output}
+        return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
+    opencode = _opencode_bin()
+    r = await run_cmd(_as_user_cmd(username, f"{opencode} service restart"),
+                      timeout=60, extra_env={"HOME": home})
+    output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
+    if r["returncode"] != 0:
+        return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。", "output": output}
+    return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
+
+
+async def _opencode_desktop_kill_wedged_holder() -> bool:
+    """49374 を握っていて HTTP 応答しない opencode プロセスを終了する (あったか)。"""
+    r = await run_cmd(
+        f"ss -ltnp 'sport = :{OPENCODE_DESKTOP_LOCAL_PORT}' 2>/dev/null", timeout=10)
+    killed = False
+    for pid in sorted(set(re.findall(r"pid=(\d+)", r["stdout"] or ""))):
+        cmd_r = await run_cmd(f"xargs -0 -a /proc/{pid}/cmdline echo 2>/dev/null", timeout=5)
+        cmd = cmd_r["stdout"] or ""
+        if "opencode" in cmd and "serve" in cmd:
+            await run_cmd(
+                f"kill -TERM {pid} 2>/dev/null; sleep 3; "
+                f"kill -0 {pid} 2>/dev/null && kill -KILL {pid} 2>/dev/null; true",
+                timeout=15)
+            killed = True
+    return killed
+
+
+async def _ensure_opencode_desktop_healthy_locked() -> bool:
+    """runit 導入済みなら健全性を確認し、固まっていれば再起動して回復させる。"""
+    if not os.path.lexists("/etc/service/opencode"):
+        return await _opencode_desktop_healthy()
+    if await _opencode_desktop_healthy():
+        return True
+    res = await _opencode_desktop_restart_service()
+    if res.get("success") and await _opencode_desktop_wait_healthy(25):
+        return True
+    if await _opencode_desktop_kill_wedged_holder():
+        res = await _opencode_desktop_restart_service()
+        if res.get("success") and await _opencode_desktop_wait_healthy(25):
+            return True
+    return await _opencode_desktop_healthy()
+
+
+async def _write_opencode_desktop_run_script(username: str, home: str, uid: int) -> bool:
+    """ウォッチドッグ版 run スクリプトを /etc/sv/opencode/run へ原子的に配置する。"""
+    run_path = "/etc/sv/opencode/run"
+    tmp_path = run_path + ".antixui-tmp"
+    content = _opencode_desktop_run_script(username, home, uid)
+    # 実行中の sh は旧 inode を保持するため、tmp へ書いて mv で原子的に置き換える
+    r = await run_cmd(
+        f"{_sudo('mkdir -p /etc/sv/opencode/log/main')}"
+        f" && printf %s {shlex.quote(content)} | {_sudo('tee ' + shlex.quote(tmp_path))} >/dev/null"
+        f" && {_sudo('chmod 755 ' + shlex.quote(tmp_path))}"
+        f" && {_sudo('mv ' + shlex.quote(tmp_path) + ' ' + shlex.quote(run_path))}",
+        timeout=30,
+    )
+    if r["returncode"] != 0:
+        await run_cmd(_sudo(f"rm -f {shlex.quote(tmp_path)}"), timeout=10)
+        return False
+    return True
+
+
+async def _migrate_opencode_desktop_run_script() -> bool:
+    """旧形式の run スクリプトをウォッチドッグ版へ置き換える (1回だけ・再起動付き)。"""
+    run_path = "/etc/sv/opencode/run"
+    try:
+        current = Path(run_path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if OPENCODE_DESKTOP_RUN_MARKER in current:
+        return False
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return False
+    if username == "root" or uid < 1000:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", username) \
+            or not re.fullmatch(r"/[A-Za-z0-9._/-]+", home):
+        return False
+    if not await _write_opencode_desktop_run_script(username, home, uid):
+        return False
+    await _opencode_desktop_restart_service()
+    await _opencode_desktop_wait_healthy(25)
+    return True
+
+
+async def _ensure_opencode_desktop_ready() -> bool:
+    """run スクリプトの移行と健全化を直列に行う (「開く」/ペア発行前など)。"""
+    async with _OPENCODE_DESKTOP_LOCK:
+        await _migrate_opencode_desktop_run_script()
+        return await _ensure_opencode_desktop_healthy_locked()
 
 
 async def _opencode_desktop_serve_configured() -> bool:
@@ -5581,6 +5829,71 @@ def _opencode_bin() -> str:
     return "opencode"
 
 
+@app.post("/api/opencode-desktop/install")
+async def opencode_desktop_install():
+    """OpenCode Desktop を導入する (CLI導入・runit登録・Serve公開・起動確認)。
+
+    以前はターミナルへスクリプトを貼り付けて実行していたが、途中で中断すると
+    サービスが登録されないまま残るため、バックエンドで完結させる。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"success": False, "message": f"ユーザー {username} が見つかりません。"}
+    if username == "root" or uid < 1000:
+        return {"success": False,
+                "message": "ログインユーザーを特定できませんでした。root で起動しないためインストールを中止します。"}
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", username) \
+            or not re.fullmatch(r"/[A-Za-z0-9._/-]+", home):
+        return {"success": False, "message": "プライマリユーザーの情報が想定外です。インストールを中止します。"}
+    async with _OPENCODE_DESKTOP_LOCK:
+        bin_path = os.path.join(home, ".opencode", "bin", "opencode")
+        if not os.access(bin_path, os.X_OK) and not shutil.which("opencode"):
+            r = await run_cmd(
+                "curl -fsSL https://opencode.ai/v2/install | bash", timeout=300,
+                extra_env={"HOME": home,
+                           "PATH": f"{home}/.opencode/bin:{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"})
+            if r["returncode"] != 0:
+                detail = ((r["stderr"] or r["stdout"] or "").strip()[-500:])
+                return {"success": False, "message": f"OpenCode CLI の導入に失敗しました。{detail}"}
+        await run_cmd(_sudo(f"tailscale set --operator={shlex.quote(username)}"), timeout=30)
+        if not await _write_opencode_desktop_run_script(username, home, uid):
+            return {"success": False,
+                    "message": "runit サービス定義 (/etc/sv/opencode/run) の作成に失敗しました。"}
+        log_content = "#!/bin/sh\nexec svlogd -tt ./main\n"
+        log_r = await run_cmd(
+            f"printf %s {shlex.quote(log_content)} | {_sudo('tee /etc/sv/opencode/log/run')} >/dev/null"
+            f" && {_sudo('chmod 755 /etc/sv/opencode/log/run')}", timeout=30)
+        if log_r["returncode"] != 0:
+            return {"success": False,
+                    "message": "runit ログサービス定義 (/etc/sv/opencode/log/run) の作成に失敗しました。"}
+        r = await run_cmd(_sudo("ln -sfn /etc/sv/opencode /etc/service/opencode"), timeout=30)
+        if r["returncode"] != 0:
+            return {"success": False, "message": "runit サービスの有効化に失敗しました。"}
+        # runsvdir が supervise/ok を作るまで待ってから再起動する (supervise は root 700 のため sudo で確認)
+        for _ in range(15):
+            t = await run_cmd(_sudo("test -e /etc/service/opencode/supervise/ok"), timeout=10)
+            if t["returncode"] == 0:
+                break
+            await asyncio.sleep(1)
+        res = await _opencode_desktop_restart_service()
+        if not res.get("success"):
+            await asyncio.sleep(2)
+            res = await _opencode_desktop_restart_service()
+        healthy = await _opencode_desktop_wait_healthy(30) if res.get("success") else False
+        ok, detail = await _ensure_opencode_desktop_serve()
+        url = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
+        msg = "OpenCode Desktopをインストールしました。"
+        if healthy:
+            msg += "起動を確認しました。"
+        else:
+            msg += "まだ応答が確認できません。数十秒待ってから「開く」を試してください (自動で復旧します)。"
+        if not ok:
+            msg += f" ただし Tailscale Serve の設定に失敗しました: {detail}"
+        return {"success": True, "message": msg, "url": url, "healthy": healthy}
+
+
 @app.post("/api/opencode-desktop/pair")
 async def opencode_desktop_pair():
     """Web UI サインイン用のペアリングリンクを発行する (1回限り・5分で失効)。"""
@@ -5599,6 +5912,11 @@ async def opencode_desktop_pair():
         return {"success": False,
                 "message": "Tailscale のホスト名を取得できませんでした。Tailscale の接続を確認してください。"}
     base = base.rstrip("/")
+    # サービスが導入済みなら健全性を確認し、固まっていれば自動で再起動してから発行する
+    if os.path.lexists("/etc/service/opencode") and not await _ensure_opencode_desktop_ready():
+        return {"success": False,
+                "message": "OpenCodeサービスが応答しませんでした (自動再起動を試みましたが回復しませんでした)。"
+                           "「再起動」ボタンを押すか、しばらく待ってから再試行してください。"}
     opencode = _opencode_bin()
     r = await run_cmd(
         _as_user_cmd(username, f"{opencode} pair --url {shlex.quote(base)}"),
@@ -5650,6 +5968,10 @@ async def opencode_desktop_url():
             message += f" ({detail})"
         return {"success": False, "message": message}
 
+    # サービスが固まっている場合はここで自動再起動してから URL を返す
+    # (「開く」を押すだけで接続できるようにする。健全なら即座に戻る)
+    await _ensure_opencode_desktop_ready()
+
     url = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
     if not url:
         return {"success": False,
@@ -5659,24 +5981,24 @@ async def opencode_desktop_url():
 
 @app.post("/api/opencode-desktop/restart")
 async def opencode_desktop_restart():
-    """OpenCode のバックグラウンドサービスを再起動する。"""
-    username, home, _shell = get_primary_user()
-    # antiX では root runit サービス (/etc/service/opencode) が管理する想定。
-    # ある場合はそちらを再起動し、無い環境では CLI の service restart を使う。
-    if os.path.lexists("/etc/service/opencode"):
-        r = await run_cmd(
-            f"{_sudo('env SVDIR=' + RUNIT_SERVICE_DIR + ' sv')} restart opencode", timeout=60)
-        output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
-        if r["returncode"] != 0:
-            return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。"}
-        return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
-    opencode = _opencode_bin()
-    r = await run_cmd(_as_user_cmd(username, f"{opencode} service restart"),
-                      timeout=60, extra_env={"HOME": home})
-    output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
-    if r["returncode"] != 0:
-        return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。"}
-    return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
+    """OpenCode のバックグラウンドサービスを再起動し、HTTP 応答するまで確認する。"""
+    async with _OPENCODE_DESKTOP_LOCK:
+        await _migrate_opencode_desktop_run_script()
+        res = await _opencode_desktop_restart_service()
+        if not res.get("success"):
+            return {"success": False,
+                    "message": res.get("message") or "OpenCodeサービスの再起動に失敗しました。",
+                    "output": res.get("output", "")}
+        healthy = await _opencode_desktop_wait_healthy(25)
+        if not healthy and await _opencode_desktop_kill_wedged_holder():
+            # 応答しない既存プロセスがポートを握っていた場合は終了させて再起動し直す
+            res2 = await _opencode_desktop_restart_service()
+            if res2.get("success"):
+                healthy = await _opencode_desktop_wait_healthy(25)
+        message = "OpenCodeサービスを再起動しました。"
+        if not healthy:
+            message += " (まだ応答がありません。しばらく待ってから「開く」を試してください)"
+        return {"success": True, "message": message, "output": res.get("output", "")}
 
 
 @app.post("/api/opencode-desktop/headless-script")

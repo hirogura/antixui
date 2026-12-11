@@ -3961,83 +3961,34 @@ async function openVentoyUI() {
 // antiX では公式インストーラ (opencode.ai/v2) で CLI を導入し、
 // 記事の手順どおり root runit サービス + 権限降下で永続化する。
 // Tailscale Serve の HTTPS:3379 でテールネット内のみ公開する。
-// 既に 49374 が待ち受けていたらそのサービスそのものを使う
-// (runit 側はポートが空くまで待ってから引き継ぐ)。
+// 導入と run スクリプト (ウォッチドッグ付き) の配置はバックエンド
+// (main.py の _opencode_desktop_run_script) が行う。既存インスタンスが
+// 健全なら使って引き継ぎ、応答しない場合は終了させて引き継ぐ。自分の
+// 子プロセスが応答しなければ再起動する (PC再起動後も手動「再起動」なしで接続できる)。
 async function installOpenCodeDesktop() {
-  // 実行ユーザーとホームはバックエンドの get_primary_user() に合わせる。
-  let principal;
-  try {
-    const resp = await fetch('/api/opencode-desktop/user');
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    if (!data.success) throw new Error(data.message || 'プライマリユーザーを取得できませんでした');
-    principal = data;
-  } catch (e) {
-    showOpenCodeError(`プライマリユーザーの取得に失敗しました: ${e.message}`);
-    return;
-  }
-  // スクリプトへ埋め込むため、ユーザー名とホームは安全な文字だけ許可する。
-  if (!/^[A-Za-z0-9._-]+$/.test(principal.username)
-      || !/^\/[A-Za-z0-9._\/-]+$/.test(principal.home)
-      || (principal.runtime_dir && !/^\/run\/user\/[0-9]+$/.test(principal.runtime_dir))
-      || !Number.isInteger(principal.uid) || principal.uid < 1000) {
-    showOpenCodeError(`プライマリユーザーの情報が想定外です: ${principal.username} ${principal.home}`);
-    return;
-  }
-
   if (!confirm('OpenCode Desktopをインストールしますか？\n\n'
       + '・OpenCode CLI (v2) が無い場合は公式インストーラで導入します\n'
-      + `・runit サービスとして登録し、必ずログインユーザー (${principal.username}) で起動します\n`
+      + '・runit サービスとして登録し、必ずログインユーザーで起動します\n'
+      + '・起動後は自動で監視し、PC再起動後も応答しない状態になれば自動で再起動して復旧します\n'
       + '・Tailscale Serve で HTTPS の 3379 番をローカルの 49374 へプロキシします (テールネットのみ公開)\n'
-      + '処理はターミナルで実行されます。')) return;
-
-  const U = principal.username;
-  const H = principal.home;
-  const UID = principal.uid;
-  // 記事 (https://hirogura.com/post/75470 の OpenCode desktop 節) の run スクリプトと同内容
-  const runScript = [
-    '#!/bin/sh',
-    `export HOME=${H}`,
-    'export PATH="$HOME/.opencode/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
-    `if [ -d /run/user/${UID} ]; then`,
-    `export XDG_RUNTIME_DIR=/run/user/${UID}`,
-    'fi',
-    `BIN=${H}/.opencode/bin/opencode`,
-    '# If an unmanaged background service (started by a CLI client) already owns',
-    '# 49374, wait for the port to become free, then take over supervision.',
-    "while ss -ltn 2>/dev/null | grep -q ':49374'; do",
-    'sleep 2',
-    'done',
-    `exec setpriv --reuid=${U} --regid=${U} --clear-groups "$BIN" serve --service`,
-  ].join('\n');
-  const runPath = '/tmp/opencode-runit-src/opencode/run';
-  const logRunPath = '/tmp/opencode-runit-src/opencode/log/run';
-  const writeRunCmd = "mkdir -p /tmp/opencode-runit-src/opencode/log/main && printf '%s\\n' "
-    + runScript.split('\n').map(l => `'${l.replace(/'/g, `'\\''`)}'`).join(' ')
-    + ` > ${runPath}`;
-  const writeLogCmd = `printf '%s\\n' '#!/bin/sh' 'exec svlogd -tt ./main' > ${logRunPath}`;
-  const serviceCmd = [
-    'export PATH="$HOME/.opencode/bin:$PATH"',
-    'command -v opencode >/dev/null 2>&1 || curl -fsSL https://opencode.ai/v2/install | bash',
-    'export PATH="$HOME/.opencode/bin:$PATH"',
-    'opencode --version || true',
-    `sudo tailscale set --operator=${U} || true`,
-    writeRunCmd,
-    writeLogCmd,
-    `chmod +x ${runPath} ${logRunPath}`,
-    'sudo rm -rf /etc/sv/opencode',
-    'sudo cp -r /tmp/opencode-runit-src/opencode /etc/sv/opencode',
-    'sudo ln -sfn /etc/sv/opencode /etc/service/opencode',
-    'if ss -ltn "sport = :49374" 2>/dev/null | grep -q ":49374"; then echo "ポート 49374 は既に待ち受け中です。既存のサービスを利用します (runit 側はポートが空くと引き継ぎます)。" && sudo env SVDIR=/etc/service sv start opencode || true; else sudo env SVDIR=/etc/service sv restart opencode; fi',
-    'sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374',
-    'if sudo tailscale serve status | grep -q ":3379"; then echo "[antixui] Tailscale Serve 3379 を確認しました"; else echo "[antixui] ERROR: Tailscale Serve 3379 の設定に失敗しました。手動で実行してください: sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374"; fi',
-    'sudo tailscale serve status',
-  ].join('\n') + '\n';
-
-  await sendToTerminal(
-    serviceCmd,
-    'OpenCode Desktop のインストールをターミナルで実行します。完了まで待ってください。'
-  );
+      + '処理はバックエンドで実行されます (数分かかる場合があります)。')) return;
+  const el = document.getElementById('opencode-desktop-info');
+  if (el) {
+    el.className = 'status-msg show info';
+    el.textContent = 'OpenCode Desktopをインストールしています...';
+  }
+  try {
+    const resp = await fetch('/api/opencode-desktop/install', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || 'インストールに失敗しました');
+    if (el) {
+      el.className = 'status-msg show success';
+      el.textContent = (data.message || 'インストールしました。') + (data.url ? ` URL: ${data.url}` : '');
+    }
+  } catch (e) {
+    showOpenCodeError(`インストールに失敗しました: ${e.message}`);
+  }
 }
 
 // --- Webアプリ: ヘッドレスブラウザ (Playwright + Chromium) のインストール ---
