@@ -538,6 +538,14 @@ else
 fi
 chmod 775 "$VM_DIR"
 
+# QEMU (libvirt-qemu ユーザー) がホーム配下の VM_DIR へ到達できるよう、
+# ホーム自体に通過権限 (o+x) を付ける。ホームが 700 の環境 (antiX 既定など) では、
+# VM_DIR まで辿れず "Cannot access storage file ... Permission denied" で
+# 起動に失敗する。o+x は既知パスへの通過のみを許し、一覧表示はできない。
+if [ -n "${TARGET_HOME:-}" ] && [ -d "$TARGET_HOME" ]; then
+    chmod o+x "$TARGET_HOME" 2>/dev/null || true
+fi
+
 # default プールを $VM_DIR に向ける（無ければ作成）
 DEFAULT_TARGET=""
 if virsh pool-info default >/dev/null 2>&1; then

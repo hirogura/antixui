@@ -81,6 +81,13 @@ def _has_apparmor():
     """AppArmor が実際に有効なホストかを返す。Debian/Ubuntu では seclabel を付与する。
     CachyOS/Arch では /etc/apparmor.d が存在してもカーネル LSM・libvirt 側が
     AppArmor 未対応の場合があるため、ディレクトリの有無だけでは判定しない。
+
+    カーネルの LSM に apparmor が含まれていても、apparmor ユーザーランド
+    (apparmor_parser) が無かったりプロファイルが1つも読み込まれていなかったり
+    すると、libvirt の secmodel に apparmor が無く、seclabel model='apparmor'
+    の定義が "Security driver model 'apparmor' is not available" で失敗する
+    (antiX/Debian で Recommends の apparmor が入っていない環境など)。
+    そのため、カーネル側の状態に加えてユーザーランドとプロファイルも確認する。
     """
     # カーネルの LSM に apparmor が含まれていなければ無効 (CachyOS 既定など)。
     try:
@@ -91,6 +98,20 @@ def _has_apparmor():
         pass
     if not os.path.isdir("/sys/kernel/security/apparmor"):
         return False
+    # apparmor ユーザーランド (プロファイルのパース用バイナリ) が必要。
+    if not any(os.path.isfile(p) and os.access(p, os.X_OK) for p in (
+            "/usr/sbin/apparmor_parser", "/sbin/apparmor_parser",
+            "/usr/bin/apparmor_parser")):
+        return False
+    # プロファイルが読み込まれている場合だけ libvirt のドライバーが使える。
+    # 読めない場合は判定材料にしない (権限不足の環境で誤って無効化しない)。
+    try:
+        with open("/sys/kernel/security/apparmor/profiles",
+                  encoding="utf-8", errors="replace") as f:
+            if not f.read().strip():
+                return False
+    except OSError:
+        pass
     return True
 
 
@@ -101,16 +122,17 @@ def _seclabel_lines():
     return []
 
 
-def _strip_unsupported_seclabels(xml_str):
+def _strip_unsupported_seclabels(xml_str, force=False):
     """ホストが対応しない seclabel (例: apparmor 未対応ホストの model='apparmor')
     を XML から除去して返す。既存 VM の起動エラー
     \"セキュリティードライバーモデル 'apparmor' は利用できません\" の自動修復用。
-    対応ホスト・対応モデルは何もしない。"""
+    対応ホスト・対応モデルは何もしない。force=True の場合はホスト判定に
+    よらず除去する (起動に失敗した定義の修復再試行用)。"""
     try:
         root = ET.fromstring(xml_str)
     except ET.ParseError:
         return xml_str
-    if _has_apparmor():
+    if _has_apparmor() and not force:
         return xml_str
     changed = False
     for parent in list(root.iter()):
@@ -1400,7 +1422,9 @@ def vm_action(name):
                 # CachyOS/Arch など AppArmor 未対応ホストで、旧定義に残った
                 # <seclabel model='apparmor'> が原因の起動失敗を自動修復する。
                 if "apparmor" in str(e).lower():
-                    fixed_xml = _strip_unsupported_seclabels(dom.XMLDesc(0))
+                    # 起動に失敗した定義はホスト判定によらず seclabel を外して再試行する
+                    # (_has_apparmor が True と誤判定するホストでも修復できるように)。
+                    fixed_xml = _strip_unsupported_seclabels(dom.XMLDesc(0), force=True)
                     _define_xml(conn, fixed_xml)
                     dom = conn.lookupByName(name)
                     dom.create()
