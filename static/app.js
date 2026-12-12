@@ -3894,6 +3894,18 @@ async function setupOpenCodeVncScreen() {
   }
 }
 
+async function openVncScreen() {
+  try {
+    const resp = await fetch('/api/opencode-desktop/vnc/url');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success || !data.url) throw new Error(data.message || 'URLを取得できませんでした');
+    window.open(data.url, '_blank');
+  } catch (e) {
+    showOpenCodeError(`VNC同時表示ページを開けませんでした: ${e.message}`);
+  }
+}
+
 // --- Webアプリ: OpenCode Desktop のペアリングリンク / パスワード表示 ---
 // 表示中の値のうち、「コピー」ボタンを出したものだけを保持する (秘密情報は残さない)。
 let opencodeInfoCopyValue = null;

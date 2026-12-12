@@ -5828,6 +5828,34 @@ async def opencode_vnc_screen_status():
     return {"success": True, "installed": installed, "active": active, "url": url}
 
 
+@app.get("/api/opencode-desktop/vnc/url")
+async def opencode_vnc_screen_url():
+    """VNC同時表示ページの URL を返す。
+
+    Serve が未設定のときに URL だけ返すとブラウザで接続エラーになるため、
+    未設定なら設定し直してから URL を返す (旧6080番の公開はあわせて取り除く)。
+    未導入の場合は success=False で返し、ボタン側でセットアップへ誘導する。
+    """
+    installed = os.path.lexists("/etc/service/x11vnc") and os.path.lexists("/etc/service/novnc")
+    if not installed:
+        return {"success": False,
+                "message": "VNC同時表示がまだセットアップされていません。"
+                           "「VNC同時表示」ボタンでセットアップしてください。"}
+    ok, detail = await _ensure_tailscale_serve(VNC_SERVE_PORT, VNC_SERVE_PORT)
+    if not ok:
+        message = (f"Tailscale Serve の {VNC_SERVE_PORT} 番を設定できませんでした。"
+                   f"手動で `sudo tailscale serve --bg --https={VNC_SERVE_PORT} "
+                   f"http://127.0.0.1:{VNC_SERVE_PORT}` を実行するか、"
+                   "「VNC同時表示」を再実行してください。")
+        if detail:
+            message += f" ({detail})"
+        return {"success": False, "message": message}
+    await _remove_legacy_vnc_serve()
+    base = await _tailscale_https_url(VNC_SERVE_PORT)
+    url = f"{base}{VNC_SCREEN_NAME}" if base else f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}"
+    return {"success": True, "url": url}
+
+
 @app.post("/api/opencode-desktop/vnc/setup")
 async def opencode_vnc_screen_setup():
     """VNC同時表示を導入する (パッケージ導入・runit登録・分割ページ配置・Serve公開・起動確認)。
