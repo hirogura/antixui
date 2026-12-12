@@ -142,7 +142,7 @@ chmod +x /tmp/lxd-setup.sh
 
 - LXD のインストール（Ubuntu 系は snap、CachyOS / Arch 系は pacman。
   後者は `lxd.socket` / `lxd.service` の有効化も行う）
-- CachyOS / Arch 系のみ: `/etc/subuid`・`/etc/subgid` の root マッピング追加、
+- CachyOS / Arch 系と Debian apt 版のみ: `/etc/subuid`・`/etc/subgid` の root マッピング追加、
   firewalld が有効な場合の lxdbr0 許可
 - `lxd init --minimal` による初期化
 - `lxdbr0` の作成、default プロファイルへの `eth0` 割り当て、IP 転送の有効化

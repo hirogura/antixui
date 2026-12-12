@@ -295,30 +295,60 @@ else
 fi
 
 # ------------------------------------------------------------
-# 3. 非特権コンテナ用の subuid/subgid を保証 (Arch 系のみ)
-#    Ubuntu (snap) では自動設定されるが、Arch では手動が必要な場合がある。
-#    LXD は既定でホスト側に約10億個の ID 範囲を要求するため
-#    root:1000000:1000000000 が必要 (ArchWiki 推奨)。
+# 3. 非特権コンテナ用の subuid/subgid を保証 (Arch 系 / Debian apt 版)
+#    Ubuntu (snap) では自動設定されるが、それ以外では手動が必要な場合がある。
+#    割り当て範囲の所在はビルドごとに異なるため、既存の root 行を勝手に
+#    消して別範囲に置き換えてはいけない (過去に Debian apt 版で実害あり):
+#    - Arch 版 LXD: root の範囲 (root:1000000:1000000000、ArchWiki 推奨) から
+#      ホスト側 ID を割り当てる。
+#    - Debian apt 版 LXD (5.0.2): _lxd ユーザーの範囲 (例: 165536 から
+#      10000001 個) から割り当てる。Debian パッケージの preinst は
+#      _lxd と root の両方に同じ範囲を登録しており、forkstart から
+#      newuidmap が root で呼ばれるため、root 側にも同じ範囲が無いと
+#      "uid range ... not allowed" で起動に失敗する。
+#    いずれも、必要なら root 行を追記するだけで既存行は消さない。
 #    加えて EasyLXD の workspace/lxd-data 共有で使う raw.idmap "both 1000 1000"
 #    のため root:1000:1 の委譲も必要。
 # ------------------------------------------------------------
-if [ "$IS_ARCH" = true ] || [ "${LXD_APT:-false}" = true ]; then
+if [ "$IS_ARCH" = true ] || [ "${LXD_APT:-false}" = true ] \
+    || grep -q '^_lxd:' /etc/subuid /etc/subgid 2>/dev/null; then
+  # $f に対して root:<start>:<count> の委譲があれば残し、無ければ追記する。
+  ensure_root_subid() {
+    local want="root:$1"
+    if grep -qx "$want" "$f"; then
+      echo "[SKIP] $f の $want は設定済みです"
+    else
+      echo "[RUN]  $f に $want を追加します..."
+      printf '%s\n' "$want" | $SUDO tee -a "$f" >/dev/null
+    fi
+  }
   for f in /etc/subuid /etc/subgid; do
     if [ ! -f "$f" ]; then
       echo "[RUN]  $f を作成します..."
-      touch "$f"
+      $SUDO touch "$f"
     fi
-    if grep -q '^root:1000000:1000000000' "$f" && grep -q '^root:1000:1' "$f"; then
-      echo "[SKIP] $f の root マッピングは設定済みです"
+    # Debian apt 版が割り当てる _lxd の範囲 (start:count)
+    LXD_SUBID=$(awk -F: '$1=="_lxd" && $2!="" && $3!="" {print $2":"$3; exit}' "$f" 2>/dev/null || true)
+    if [ "$IS_ARCH" != true ] && [ -z "$LXD_SUBID" ] && [ "${LXD_APT:-false}" != true ]; then
+      # snap 管理下など、こちらで触るべきでない環境
+      continue
+    fi
+    if [ "$IS_ARCH" != true ] && [ -z "$LXD_SUBID" ]; then
+      # apt 版なのに _lxd の委譲が無い場合は、Debian パッケージの preinst と
+      # 同じ考え方で空き範囲を決めて _lxd と root の両方に登録する。
+      NEXT_ID=$(awk -F: '$2!="" && $3!="" {end=$2+$3; if (end>m) m=end} END {print (m>100000 ? m : 100000)}' "$f")
+      echo "[RUN]  $f に _lxd の委譲 (_lxd:$NEXT_ID:10000001) を追加します..."
+      printf '%s\n' "_lxd:$NEXT_ID:10000001" | $SUDO tee -a "$f" >/dev/null
+      LXD_SUBID="$NEXT_ID:10000001"
+    fi
+    if [ "$IS_ARCH" = true ]; then
+      ensure_root_subid '1000000:1000000000'
     else
-      echo "[RUN]  $f の root マッピングを設定します..."
-      grep -v '^root:' "$f" > "$f.tmp" || true
-      cat "$f.tmp" > "$f"
-      rm -f "$f.tmp"
-      echo 'root:1000000:1000000000' >> "$f"
-      echo 'root:1000:1' >> "$f"
+      ensure_root_subid "$LXD_SUBID"
     fi
+    ensure_root_subid '1000:1'
   done
+  unset -f ensure_root_subid
 fi
 
 # ------------------------------------------------------------
