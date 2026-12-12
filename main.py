@@ -7,6 +7,7 @@ Ventoy-UI) / xrdp). Designed to work with Tailscale serve.
 """
 
 import asyncio
+import base64
 import fcntl
 import glob
 import ipaddress
@@ -5579,11 +5580,18 @@ async def opencode_headless_script():
 # 「OpenCode (左) + このPCの画面 (右)」の分割ページを noVNC の
 # Web ルート (/usr/share/novnc/screen.html) に置いて表示する。
 # バックエンドは実画面 :0 を配信する x11vnc (127.0.0.1:5900) と
-# websockify/noVNC (127.0.0.1:6080) の2本の runit サービスで、
-# Tailscale Serve (HTTPS:6080) でテールネット内のみ公開する。
+# websockify/noVNC (127.0.0.1:6081) の2本の runit サービスで、
+# Tailscale Serve (HTTPS:6081) でテールネット内のみ公開する。
+# ポートは VM Manager の websockify (127.0.0.1:6080、token 必須) と分ける。
+# 6080 で共用すると、先に bind した方が HTTP 配信を奪い、後から起動した側が
+# "Address already in use" で再起動ループになる。VM Manager 側の websockify は
+# token 無しの接続を即切断するため、noVNC では「サーバへの接続に失敗しました」
+# になる (分割ページ自体は同じ /usr/share/novnc から返るため一見開ける)。
 # 分割ページ本体は同梱の static/vnc-screen.html を配置する。
 # いずれも冪等で、初回はパッケージ導入から行う。
-VNC_SERVE_PORT = 6080
+VNC_SERVE_PORT = 6081
+# 旧設定 (6080) の Tailscale Serve 公開をセットアップ時に片付けるための番号
+VNC_LEGACY_SERVE_PORT = 6080
 VNC_RFB_PORT = 5900
 VNC_SCREEN_NAME = "screen.html"
 _OPENCODE_VNC_LOCK = asyncio.Lock()
@@ -5612,10 +5620,10 @@ def _vnc_x11vnc_run_script(username: str, home: str) -> str:
 
 
 def _vnc_novnc_run_script(username: str, home: str) -> str:
-    """websockify/noVNC (127.0.0.1:6080 -> 5900) の run スクリプト (要バリデーション済み入力)。"""
+    """websockify/noVNC (127.0.0.1:6081 -> 5900) の run スクリプト (要バリデーション済み入力)。"""
     lines = [
         "#!/bin/sh",
-        "# antixui-managed: VNC同時表示用 websockify/noVNC (127.0.0.1:6080 から 5900 へ中継)",
+        "# antixui-managed: VNC同時表示用 websockify/noVNC (127.0.0.1:6081 から 5900 へ中継)",
         "exec 2>&1",
         f"export HOME={home}",
         # こちらも標準出力/標準エラーを runit の svlogd へ出す (ファイルへ直書きしない)
@@ -5712,12 +5720,76 @@ def _vnc_rfb_reachable_sync(timeout: float = 2.0) -> bool:
         return False
 
 
+def _vnc_websocket_rfb_reachable_sync(timeout: float = 3.0) -> bool:
+    """websockify (6081) へ token 無しで WebSocket 接続し、RFB バナーが返るか。
+
+    HTTP 200 だけでは、同じ Web ルート (/usr/share/novnc) を配信する別プロセス
+    (VM Manager の token 必須 websockify 等) が 6081 を奪った場合も「正常」に
+    見えてしまう。その場合 token 無しの接続は即切断されるため、WebSocket の
+    101 応答と RFB バナーまで確認することで、本サービスの websockify が
+    実画面 (5900) まで中継できていることを保証する。
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", VNC_SERVE_PORT), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            key = base64.b64encode(os.urandom(16)).decode()
+            req = (
+                "GET / HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{VNC_SERVE_PORT}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Protocol: binary\r\n"
+                "\r\n"
+            )
+            sock.sendall(req.encode())
+            buf = b""
+            while b"RFB " not in buf and len(buf) < 8192:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            return b"101" in buf.split(b"\r\n", 1)[0] and b"RFB " in buf
+    except (OSError, TimeoutError):
+        return False
+
+
+async def _remove_legacy_vnc_serve() -> None:
+    """旧ポート (6080) の Tailscale Serve 公開を取り除く (移行用・冪等)。
+
+    HTTPS:6080 の "/" が 127.0.0.1:6080 (旧 VNC同時表示) を指す場合だけ外す。
+    VM Manager の公開 (HTTPS:8090 の "/websockify" -> 127.0.0.1:6080) は
+    ポートもパスも違うため影響しない。
+    """
+    ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
+    try:
+        cfg = json.loads(ts["stdout"])
+    except (json.JSONDecodeError, TypeError):
+        return
+    legacy = f"http://127.0.0.1:{VNC_LEGACY_SERVE_PORT}"
+    for name, web in (cfg.get("Web") or {}).items():
+        if not name.endswith(f":{VNC_LEGACY_SERVE_PORT}"):
+            continue
+        handlers = (web or {}).get("Handlers") or {}
+        root = handlers.get("/") or {}
+        if root.get("Proxy") == legacy:
+            await run_cmd(
+                f"{_sudo('tailscale serve')} --https={VNC_LEGACY_SERVE_PORT} "
+                f"--set-path=/ off",
+                timeout=30,
+            )
+            return
+
+
 def _vnc_screen_healthy_sync(timeout: float = 2.0) -> bool:
-    """分割ページ (6080) が HTTP 200 を返し、実画面側 (5900) も応答するか。
+    """分割ページ (6081) が HTTP 200 を返し、WebSocket 経由で実画面に応答するか。
 
     以前は HTTP 200 だけを見ていたため、websockify は生きていても
     x11vnc が落ちている (5900 が閉じている) 状態を「起動を確認しました」
     と誤判定し、noVNC 側では「サーバへの接続に失敗しました」になった。
+    さらに両機能が 6080 を共用していた際には、他プロセスの HTTP 200 でも
+    正常と誤判定したため、WebSocket で RFB バナーまで確認する。
     """
     req = urllib.request.Request(
         f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}", method="GET")
@@ -5728,7 +5800,7 @@ def _vnc_screen_healthy_sync(timeout: float = 2.0) -> bool:
                 return False
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
-    return _vnc_rfb_reachable_sync(timeout=timeout)
+    return _vnc_websocket_rfb_reachable_sync(timeout=max(timeout, 3.0))
 
 
 @app.get("/api/opencode-desktop/vnc/status")
@@ -5753,7 +5825,7 @@ async def opencode_vnc_screen_setup():
     """VNC同時表示を導入する (パッケージ導入・runit登録・分割ページ配置・Serve公開・起動確認)。
 
     画面 (実デスクトップ :0) は x11vnc が localhost:5900 で配信し、
-    websockify/noVNC が 127.0.0.1:6080 で受けて Tailscale Serve (HTTPS:6080)
+    websockify/noVNC が 127.0.0.1:6081 で受けて Tailscale Serve (HTTPS:6081)
     でテールネット内のみ公開する。分割ページを開くと OpenCode (左) と
     このPCの画面 (右) を同時表示できる。すべて冪等。
     """
@@ -5793,6 +5865,7 @@ async def opencode_vnc_screen_setup():
                     "message": f"分割ページ ({VNC_SCREEN_NAME}) を /usr/share/novnc へ配置できませんでした。"}
         # 4. Tailscale Serve で公開する (テールネットのみ)
         ok, detail = await _ensure_tailscale_serve(VNC_SERVE_PORT, VNC_SERVE_PORT)
+        await _remove_legacy_vnc_serve()
         # 5. 起動確認 (分割ページと x11vnc の RFB が返るまで最大25秒待つ)
         healthy = False
         for _ in range(25):
@@ -5806,7 +5879,7 @@ async def opencode_vnc_screen_setup():
         if healthy:
             msg += "起動を確認しました。"
         else:
-            msg += ("まだ応答が確認できません (x11vnc:5900 / novnc:6080 のいずれか)。"
+            msg += (f"まだ応答が確認できません (x11vnc:5900 / novnc:{VNC_SERVE_PORT} のいずれか)。"
                     "数十秒待ってから再度ボタンを押してください。")
         if not ok:
             msg += f" ただし Tailscale Serve の設定に失敗しました: {detail}"

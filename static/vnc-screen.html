@@ -53,7 +53,11 @@
   function vncUrl() {
     var v = params.get("vnc");
     if (v) return v;
-    return location.origin + "/vnc.html?autoconnect=true&resize=scale";
+    // 6080 は VM Manager の websockify (token 必須) が使うため、旧 6080 で
+    // 開かれた場合も本機能の 6081 へ振り向ける (それ以外は現在のオリジンを使う)。
+    var port = location.port === "6080" ? "6081" : location.port;
+    var base = location.protocol + "//" + location.hostname + (port ? ":" + port : "");
+    return base + "/vnc.html?autoconnect=true&resize=scale";
   }
   var left = document.getElementById("frame-left");
   var right = document.getElementById("frame-right");

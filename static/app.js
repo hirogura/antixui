@@ -3870,7 +3870,7 @@ async function setupOpenCodeVncScreen() {
       + '・このPCの実画面を x11vnc (localhost) で配信し、noVNC で表示します\n'
       + '・不足している場合は x11vnc / novnc パッケージを導入します\n'
       + '・runit サービスとして登録し、PC再起動後も自動で起動します\n'
-      + '・Tailscale Serve で HTTPS の 6080 番を公開します (テールネットのみ)\n'
+      + '・Tailscale Serve で HTTPS の 6081 番を公開します (テールネットのみ)\n'
       + '準備ができたら「OpenCode (左) + 画面 (右)」の分割ページを開きます。')) return;
   const el = document.getElementById('opencode-desktop-info');
   if (el) {
@@ -4002,14 +4002,15 @@ async function showOpenCodePassword() {
 
 // --- リモート操作 (noVNC / x11vnc) ---
 // 旧 SelfRDP (IronRDP WASM + Devolutions Gateway + xrdp) は廃止し、
-// 実画面 :0 を x11vnc (127.0.0.1:5900) → websockify/noVNC (127.0.0.1:6080) で
+// 実画面 :0 を x11vnc (127.0.0.1:5900) → websockify/noVNC (127.0.0.1:6081) で
 // 配信する方式に置き換えた (導入・公開は /api/opencode-desktop/vnc/* が担う)。
+// 6080 は VM Manager の websockify (token 必須) が使うため共用しない。
 function remoteVncUrl() {
   const h = location.hostname;
   if (h === '127.0.0.1' || h === 'localhost') {
-    return 'http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale';
+    return 'http://127.0.0.1:6081/vnc.html?autoconnect=true&resize=scale';
   }
-  return `${location.protocol}//${h}:6080/vnc.html?autoconnect=true&resize=scale`;
+  return `${location.protocol}//${h}:6081/vnc.html?autoconnect=true&resize=scale`;
 }
 
 function setRemoteVncStatus(msg, kind) {
@@ -4058,7 +4059,7 @@ async function setupRemoteVnc() {
   if (!confirm('VNCをセットアップしますか？\n\n'
       + '・不足している場合は x11vnc / novnc パッケージを導入します\n'
       + '・runit サービスとして登録し、PC再起動後も自動で起動します\n'
-      + '・Tailscale Serve で HTTPS の 6080 番を公開します (テールネットのみ)\n'
+      + '・Tailscale Serve で HTTPS の 6081 番を公開します (テールネットのみ)\n'
       + '完了後にこの画面へ実画面を表示します。')) return;
   setRemoteVncStatus('VNCをセットアップしています... (初回はパッケージ導入のため数分かかる場合があります)', 'info');
   try {

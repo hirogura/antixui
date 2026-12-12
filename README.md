@@ -7,7 +7,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 - サービス管理は systemd ではなく **runit** (`/etc/sv` 定義 + `/etc/service` リンク) を直接扱います (旧 antixui の systemctl shim は廃止)
 - Wi-Fi 管理は NetworkManager ではなく **ConnMan** (`connmanctl` + D-Bus エージェント) を使います
 - 蓋閉じ設定は systemd-logind ではなく **acpid** (`/etc/default/acpi-support` の `LID_SLEEP`) を使います
-- リモート操作は **noVNC (x11vnc)** 方式です。このPCの実画面 (デスクトップ :0) を x11vnc が localhost:5900 で配信し、websockify/noVNC (127.0.0.1:6080) が Tailscale Serve (HTTPS:6080) 経由でテールネット内のみ公開します (旧 SelfRDP/IronRDP と xrdp 管理は廃止)
+- リモート操作は **noVNC (x11vnc)** 方式です。このPCの実画面 (デスクトップ :0) を x11vnc が localhost:5900 で配信し、websockify/noVNC (127.0.0.1:6081) が Tailscale Serve (HTTPS:6081) 経由でテールネット内のみ公開します (VM Manager の websockify は 127.0.0.1:6080 で token 必須のためポートを共用しません。旧 SelfRDP/IronRDP と xrdp 管理は廃止)
 - 連携アプリ (selfcode / Easy LXD / VM Manager / Disk Manager / selfEx / Ventoy-UI) のソースは **すべてこのリポジトリに同梱**し、GitHub から取得しません (ubuntu-UI v4 と同じ方式)。各アプリは antiX-UI の `/<app>/` プロキシ経由で右ペインに埋め込み表示するため、別の公開ポートは不要です
 - 記事 [antiX Linux 26をインストール（2026年12月版）](https://hirogura.com/post/75470) の初期設定手順 (日本語入力、antiXアップデータ後の日本語入力修復、Bing壁紙、Chrome、NumLock など) を「アプリ/設定」ページから実行できます
 
@@ -25,10 +25,10 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。`/diskmanager/` プロキシ経由で埋め込み表示 |
 | GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、antiX ISOダウンロード (SourceForge から選択して `/iso` へダウンロード、進捗・キャンセル対応)、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)、GRUBメニューの表示時間 (GRUB_TIMEOUT) の変更。ISOは `/iso` 内を検索します。「/iso 状態」カードでは /iso パーティションと ISO ファイルの状態を表示し、同梱の antix-resize でパーティション作成の計画確認/作成予約を行えます。Clonezilla のセットアップ関連 (検出表示/セットアップ/最新版ISO取得/解除) は「バックアップ/復元」タブの Clonezilla セットアップカードにまとめています |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページにプロキシ経由で埋め込み表示（別ポート不要） |
-| リモート操作 | noVNC (x11vnc) でこのPCの実画面 (デスクトップ :0) をブラウザタブ内に埋め込み表示・操作可能。セットアップボタンからパッケージ導入・runitサービス登録・Tailscale Serve (HTTPS:6080) 公開まで自動で行います (旧 SelfRDP/IronRDP と xrdp 管理は廃止) |
+| リモート操作 | noVNC (x11vnc) でこのPCの実画面 (デスクトップ :0) をブラウザタブ内に埋め込み表示・操作可能。セットアップボタンからパッケージ導入・runitサービス登録・Tailscale Serve (HTTPS:6081) 公開まで自動で行います (旧 SelfRDP/IronRDP と xrdp 管理は廃止) |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外設定、cronスケジュール設定。導入もWebから実施可能 |
-| アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化 (起動監視・自動復旧付き)・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動 (応答確認付き)、VNC同時表示 (このPCの実画面を x11vnc/noVNC (Tailscale Serve 6080) で配信し、OpenCode (左) + 画面 (右) の分割ページを開く)、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |
+| アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化 (起動監視・自動復旧付き)・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動 (応答確認付き)、VNC同時表示 (このPCの実画面を x11vnc/noVNC (Tailscale Serve 6081) で配信し、OpenCode (左) + 画面 (右) の分割ページを開く)、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |
 | antiX-UI一括管理 | Tailnet内で稼働中の antiX-UI / ubuntu-UI を自動検出して一覧表示。ピン留めしたサーバーをページ上部に固定表示 |
 | システム操作 | antiX-UIのリフレッシュ・再起動・アップデート (セルフアップデート)、PC本体の再起動・シャットダウン |
 
@@ -229,14 +229,14 @@ sudo env SVDIR=/etc/service sv stop antixui
     ├── /selfex/         → selfEx (同梱、HTTP/WebSocket 中継)
     ├── /vmmanager/      → VM Manager + noVNC (同梱、SSH WS/websockify 中継)
     ├── /easylxd/        → Easy LXD (同梱、HTTP/SSE/WebSocket 中継)
-    ├── 画面表示         → noVNC (x11vnc/websockify → 実画面 :0、Tailscale Serve :6080)
+    ├── 画面表示         → noVNC (x11vnc/websockify → 実画面 :0、Tailscale Serve :6081)
     └── OpenCode Desktop → 導入と URL/ペアリンク/パスワード表示、再起動、VNC同時表示 (配信自体は下記)
                           ※ どれも追加の公開ポートは不要
 
 [別サービス・Tailscale Serve 経由]
     ├── Ventoy-UI :3363  (同梱ソースから導入、別タブで開く)
     ├── OpenCode :3379   (opencode serve --service へのプロキシ。antiX-UI とは別公開)
-    └── VNC :6080        (VNC同時表示: noVNC へのプロキシ。antiX-UI とは別公開)
+    └── VNC :6081        (VNC同時表示: noVNC へのプロキシ。antiX-UI とは別公開)
 ```
 
 ## 旧 antixui (v0.x) からの変更点

@@ -278,7 +278,7 @@
     <!-- リモート操作 (noVNC / x11vnc) -->
     <section id="tab-remotedesktop" class="tab-content">
       <div class="terminal-header">
-        <h1>リモート操作<span class="muted" style="font-size:0.8rem;margin-left:0.75rem;font-weight:400;">noVNC (x11vnc) / HTTPS 6080</span></h1>
+        <h1>リモート操作<span class="muted" style="font-size:0.8rem;margin-left:0.75rem;font-weight:400;">noVNC (x11vnc) / HTTPS 6081</span></h1>
         <div class="btn-group">
           <button class="btn btn-secondary" onclick="loadRemoteDesktopPage()" title="インストール状態を再確認します">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-6.36L19 3"/></svg>
@@ -293,7 +293,7 @@
               <span style="font-weight:600;">このPCの画面 (noVNC)</span>
               <span id="remote-vnc-badge"><span class="badge badge-other">確認中...</span></span>
             </div>
-            <div class="muted" style="font-size:0.78rem;">このPCの実画面 (デスクトップ :0) を x11vnc が localhost で配信し、noVNC でブラウザ内に表示・操作します。旧 SelfRDP (IronRDP) と xrdp 管理は廃止しました。セットアップは初回のみで、パッケージ導入・サービス登録・Tailscale Serve (HTTPS 6080) 公開まで自動で行います。</div>
+            <div class="muted" style="font-size:0.78rem;">このPCの実画面 (デスクトップ :0) を x11vnc が localhost で配信し、noVNC でブラウザ内に表示・操作します。旧 SelfRDP (IronRDP) と xrdp 管理は廃止しました。セットアップは初回のみで、パッケージ導入・サービス登録・Tailscale Serve (HTTPS 6081) 公開まで自動で行います。</div>
             <div class="muted" id="remote-vnc-detail" style="font-size:0.78rem;"></div>
           </div>
         </div>
@@ -952,7 +952,7 @@
             </div>
             <div class="muted" style="font-size:0.78rem;">OpenCode CLI (v2) を導入し、runit サービスとして永続化したうえで Tailscale Serve の HTTPS 3379 番でテールネット内のみ公開します。LAN・HTTP には公開しません。接続 URL は <code>https://&lt;ホスト名&gt;.ts.net:3379/</code> です。PC再起動後は自動で起動し、応答しない状態になれば自動で再起動して復旧します (通常は「再起動」ボタンを押す必要はありません)。</div>
             <div class="muted" style="font-size:0.78rem;">Basic認証のユーザー名は <code>opencode</code> 固定です。パスワードは「パスワードを確認」で表示できます (秘密情報なので共有しないでください)。</div>
-            <div class="muted" style="font-size:0.78rem;">「VNC同時表示」を押すと、このPCの実画面を noVNC で配信し、OpenCode (左) + 画面 (右) の分割ページを別タブで開きます (初回は x11vnc/noVNC の導入とサービス登録を行い、Tailscale Serve の HTTPS 6080 番でテールネット内のみ公開します)。</div>
+            <div class="muted" style="font-size:0.78rem;">「VNC同時表示」を押すと、このPCの実画面を noVNC で配信し、OpenCode (左) + 画面 (右) の分割ページを別タブで開きます (初回は x11vnc/noVNC の導入とサービス登録を行い、Tailscale Serve の HTTPS 6081 番でテールネット内のみ公開します)。</div>
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;">
