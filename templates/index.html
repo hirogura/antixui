@@ -275,55 +275,38 @@
       <div id="terminal-container"></div>
     </section>
 
-    <!-- リモートデスクトップ (RDP / xrdp) -->
+    <!-- リモート操作 (noVNC / x11vnc) -->
     <section id="tab-remotedesktop" class="tab-content">
       <div class="terminal-header">
-        <h1>リモート操作<span class="muted" style="font-size:0.8rem;margin-left:0.75rem;font-weight:400;">RDP (xrdp) / TCP 3389</span></h1>
+        <h1>リモート操作<span class="muted" style="font-size:0.8rem;margin-left:0.75rem;font-weight:400;">noVNC (x11vnc) / HTTPS 6080</span></h1>
         <div class="btn-group">
-          <button class="btn btn-secondary" onclick="loadRemoteDesktopPage(); loadRemoteDesktop()" title="インストール状態を再確認します">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+          <button class="btn btn-secondary" onclick="loadRemoteDesktopPage()" title="インストール状態を再確認します">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-6.36L19 3"/></svg>
             更新
           </button>
         </div>
       </div>
-      <h2>画面表示 (SelfRDP)</h2>
-      <div id="remotedesktop-status" class="status-msg"></div>
-      <div id="remotedesktop-container">
-        <p class="muted">読み込み中<span class="spinner"></span></p>
-      </div>
-
-      <h2>RDP サーバー (xrdp) 管理</h2>
       <div class="stat-card" style="margin-bottom:1rem;">
         <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
           <div style="flex:1;">
             <div style="display:flex;align-items:center;gap:0.5rem;">
-              <span style="font-weight:600;">RDP (xrdp)</span>
-              <span id="rdp-badge"><span class="badge badge-other">確認中...</span></span>
+              <span style="font-weight:600;">このPCの画面 (noVNC)</span>
+              <span id="remote-vnc-badge"><span class="badge badge-other">確認中...</span></span>
             </div>
-            <div class="muted" style="font-size:0.78rem;">Windows の「リモートデスクトップ接続」(mstsc) や Microsoft Remote Desktop から、このPCのデスクトップ (antiX / IceWM) に接続できるようにします (TCP 3389)。</div>
-            <div class="muted" id="rdp-detail" style="font-size:0.78rem;"></div>
+            <div class="muted" style="font-size:0.78rem;">このPCの実画面 (デスクトップ :0) を x11vnc が localhost で配信し、noVNC でブラウザ内に表示・操作します。旧 SelfRDP (IronRDP) と xrdp 管理は廃止しました。セットアップは初回のみで、パッケージ導入・サービス登録・Tailscale Serve (HTTPS 6080) 公開まで自動で行います。</div>
+            <div class="muted" id="remote-vnc-detail" style="font-size:0.78rem;"></div>
           </div>
         </div>
-        <div id="rdp-status" class="status-msg"></div>
+        <div id="remote-vnc-status" class="status-msg"></div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;">
-          <button class="btn btn-secondary" id="btn-rdp-install" onclick="installRemoteDesktop()">インストール</button>
-          <button class="btn btn-secondary" id="btn-rdp-disable" onclick="setRemoteDesktop(false)">無効化</button>
-          <button class="btn btn-primary" id="btn-rdp-enable" onclick="setRemoteDesktop(true)">有効化</button>
+          <button class="btn btn-secondary" id="btn-remote-vnc-setup" onclick="setupRemoteVnc()">セットアップする</button>
+          <button class="btn btn-primary" id="btn-remote-vnc-open" onclick="openRemoteVnc()">画面を開く</button>
         </div>
-        <hr style="border:0;border-top:1px solid var(--border);margin:0.9rem 0;">
-        <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:flex-end;">
-          <div class="form-group" style="margin-bottom:0;flex:1;min-width:180px;">
-            <label for="rdp-username">RDPログインユーザー名</label>
-            <input type="text" id="rdp-username" autocomplete="username" spellcheck="false" style="width:100%;margin-top:0.25rem;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;">
-          </div>
-          <div class="form-group" style="margin-bottom:0;flex:1;min-width:180px;">
-            <label for="rdp-password">パスワード</label>
-            <input type="password" id="rdp-password" autocomplete="new-password" placeholder="8文字以上" style="width:100%;margin-top:0.25rem;padding:0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.85rem;">
-          </div>
-          <button class="btn btn-secondary" id="btn-rdp-credentials" onclick="saveRemoteDesktopCredentials()">ユーザー/パスワード設定</button>
-        </div>
-        <p class="muted" style="font-size:0.72rem;margin-top:0.5rem;margin-bottom:0;">既存ユーザー名を指定した場合は、そのOSアカウントのパスワードを変更します。存在しないユーザー名の場合は新規に作成します。</p>
       </div>
+      <div id="remote-vnc-frame-wrap" class="remote-vnc-frame-wrap" style="display:none;">
+        <iframe id="remote-vnc-frame" class="remote-vnc-frame" title="このPCの画面 (noVNC)" allowfullscreen></iframe>
+      </div>
+      <p class="muted" style="font-size:0.72rem;margin-top:0.5rem;margin-bottom:0;">画面内をクリックするとマウス/キーボードを操作できます。大きい画面で操作したい場合は「画面を開く」で別タブ表示にしてください。</p>
     </section>
 
     <!-- selfcode (この PC 専用 / antiX-UI と同一ポートで内蔵) -->

@@ -75,7 +75,6 @@ LXD インスタンスをブラウザから管理するための Web UI です�
 | rcloneGUI | 3348 |
 | rsyncGUI | 3326 |
 | Taildrop Web | 3349 |
-| selfRDP | 3375 |
 | News Flow | 3364 |
 | selfOCR | 3369 |
 | faceblur | 3370 |

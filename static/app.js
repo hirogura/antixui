@@ -8,20 +8,6 @@ let refreshInterval = null;
 let wifiStatusData = null;
 let selectedWifiNetwork = null;
 let pendingTerminalCwd = null;
-// --- リモートデスクトップ画面表示 (SelfRDP 内蔵) ---
-let rdpModule = null;
-let rdpSession = null;
-let rdpInputAbort = null;
-let rdpConnected = false;
-let rdpResizeObserver = null;
-
-// リモート操作の認証情報はブラウザの localStorage にのみ保持する。
-// gitリポジトリ / サーバー上のファイルには書き込まないため push 対象外。
-const RDP_USER_KEY = 'antixui_rdp_username';
-const RDP_PASSWORD_KEY = 'antixui_rdp_password';
-const RDP_SAVE_PASSWORD_KEY = 'antixui_rdp_save_password';
-const RDP_VIEWMODE_KEY = 'antixui_rdp_viewmode';
-const RDP_RESOLUTION_KEY = 'antixui_rdp_resolution';
 let terminalExitNotified = false;
 const TERM_SESSION_KEY = 'antixui_terminal_session';
 const TERM_SESSION_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -91,7 +77,6 @@ function switchTab(tab) {
     loadAppsPage();
   } else if (tab === 'remotedesktop') {
     loadRemoteDesktopPage();
-    loadRemoteDesktop();
   } else if (tab === 'selfcode') {
     loadSelfcodePage();
   } else if (tab === 'diskmanager') {
@@ -2395,181 +2380,6 @@ function updateVMManager() {
   sendToTerminal(cmd, 'VM Manager のソースを反映します。完了後に VM Manager タブの「更新」を押してください。');
 }
 
-// --- リモートデスクトップ (xrdp) ---
-async function loadRemoteDesktop() {
-  const badgeEl = document.getElementById('rdp-badge');
-  const detailEl = document.getElementById('rdp-detail');
-  const statusEl = document.getElementById('rdp-status');
-  if (!badgeEl) return;
-  try {
-    const resp = await fetch('/api/remote-desktop/status');
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    renderRemoteDesktop(data);
-    if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
-  } catch (e) {
-    badgeEl.innerHTML = '<span class="badge badge-other">状態不明</span>';
-    if (detailEl) detailEl.textContent = '';
-    if (statusEl) {
-      statusEl.className = 'status-msg show error';
-      statusEl.textContent = `状態取得エラー: ${e.message}`;
-    }
-  }
-}
-
-function renderRemoteDesktop(data) {
-  const badgeEl = document.getElementById('rdp-badge');
-  const detailEl = document.getElementById('rdp-detail');
-  const userInput = document.getElementById('rdp-username');
-  const installBtn = document.getElementById('btn-rdp-install');
-  const enableBtn = document.getElementById('btn-rdp-enable');
-  const disableBtn = document.getElementById('btn-rdp-disable');
-  if (!badgeEl) return;
-
-  if (!data.installed) {
-    badgeEl.innerHTML = '<span class="badge badge-other">未導入</span>';
-  } else if (data.enabled) {
-    badgeEl.innerHTML = '<span class="badge badge-active">有効</span>';
-  } else {
-    badgeEl.innerHTML = '<span class="badge badge-warn">無効</span>';
-  }
-
-  const lines = [];
-  if (data.installed) {
-    const states = [];
-    states.push(data.enabled ? '自動起動: 有効' : '自動起動: 無効');
-    states.push(data.active ? 'サービス: 起動中' : 'サービス: 停止中');
-    lines.push(states.join(' / '));
-    const host = data.address || data.hostname;
-    if (host) lines.push(`接続先: ${host}:${data.port}`);
-    if (data.tailscale_host) lines.push(`Tailscale: ${data.tailscale_host}:${data.port}`);
-    const userState = data.credentials_set ? 'パスワード設定済み' : 'パスワード未設定';
-    lines.push(`ログインユーザー: ${data.user || '-'} (${userState})`);
-  } else {
-    lines.push('xrdp がインストールされていません。「インストール」から導入してください。');
-  }
-  if (detailEl) detailEl.innerHTML = lines.map(escapeHtml).join('<br>');
-
-  if (userInput && document.activeElement !== userInput) {
-    userInput.value = data.user || '';
-  }
-  if (installBtn) {
-    installBtn.disabled = !!data.installed;
-    installBtn.textContent = data.installed ? 'インストール済み' : 'インストール';
-  }
-  if (enableBtn) enableBtn.disabled = !data.installed || !!data.enabled;
-  if (disableBtn) disableBtn.disabled = !data.installed || (!data.enabled && !data.active);
-}
-
-async function installRemoteDesktop() {
-  const statusEl = document.getElementById('rdp-status');
-  const installBtn = document.getElementById('btn-rdp-install');
-  if (!confirm('リモートデスクトップ (xrdp + xorgxrdp) をインストールしますか？\n\nパッケージのダウンロードに数分かかる場合があります。')) return;
-  if (installBtn) installBtn.disabled = true;
-  if (statusEl) {
-    statusEl.className = 'status-msg show info';
-    statusEl.innerHTML = '<span class="spinner"></span> インストール中... (数分かかる場合があります)';
-  }
-  try {
-    const resp = await fetch('/api/remote-desktop/install', { method: 'POST' });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    if (statusEl) {
-      statusEl.className = `status-msg show ${data.success ? 'success' : 'error'}`;
-      statusEl.textContent = data.message || '';
-    }
-    showStatus(data.message || 'インストールが完了しました', data.success ? 'success' : 'error');
-    renderRemoteDesktop(data);
-  } catch (e) {
-    if (statusEl) {
-      statusEl.className = 'status-msg show error';
-      statusEl.textContent = `インストールエラー: ${e.message}`;
-    }
-    if (installBtn) installBtn.disabled = false;
-  }
-}
-
-async function setRemoteDesktop(enable) {
-  const statusEl = document.getElementById('rdp-status');
-  const enableBtn = document.getElementById('btn-rdp-enable');
-  const disableBtn = document.getElementById('btn-rdp-disable');
-  if (!enable && !confirm('リモートデスクトップを無効化しますか？\n自動起動を解除して xrdp を停止します。')) return;
-  if (enableBtn) enableBtn.disabled = true;
-  if (disableBtn) disableBtn.disabled = true;
-  if (statusEl) {
-    statusEl.className = 'status-msg show info';
-    statusEl.textContent = enable ? '有効化しています...' : '無効化しています...';
-  }
-  try {
-    const resp = await fetch('/api/remote-desktop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enable }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    if (statusEl) {
-      statusEl.className = `status-msg show ${data.success ? 'success' : 'error'}`;
-      statusEl.textContent = data.message || '';
-    }
-    showStatus(data.message || (enable ? '有効化しました' : '無効化しました'), data.success ? 'success' : 'error');
-    renderRemoteDesktop(data);
-  } catch (e) {
-    if (statusEl) {
-      statusEl.className = 'status-msg show error';
-      statusEl.textContent = `エラー: ${e.message}`;
-    }
-    await loadRemoteDesktop();
-  }
-}
-
-async function saveRemoteDesktopCredentials() {
-  const usernameEl = document.getElementById('rdp-username');
-  const passwordEl = document.getElementById('rdp-password');
-  const statusEl = document.getElementById('rdp-status');
-  const btn = document.getElementById('btn-rdp-credentials');
-  const username = (usernameEl ? usernameEl.value : '').trim();
-  const password = passwordEl ? passwordEl.value : '';
-  if (!username) {
-    showStatus('RDPログインユーザー名を入力してください', 'error');
-    return;
-  }
-  if (password.length < 8) {
-    showStatus('パスワードは8文字以上で入力してください', 'error');
-    return;
-  }
-  if (!confirm(`ユーザー「${username}」のパスワードを設定しますか？\n\n既存ユーザーの場合はOSのログインパスワードが変更されます。存在しない場合は新しいユーザーを作成します。`)) return;
-  if (btn) btn.disabled = true;
-  if (statusEl) {
-    statusEl.className = 'status-msg show info';
-    statusEl.textContent = 'ユーザー/パスワードを設定しています...';
-  }
-  try {
-    const resp = await fetch('/api/remote-desktop/credentials', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    if (passwordEl) passwordEl.value = '';
-    if (statusEl) {
-      statusEl.className = `status-msg show ${data.success ? 'success' : 'error'}`;
-      statusEl.textContent = data.message || '';
-    }
-    showStatus(data.message || 'ユーザー/パスワードを設定しました', data.success ? 'success' : 'error');
-    renderRemoteDesktop(data);
-  } catch (e) {
-    if (statusEl) {
-      statusEl.className = 'status-msg show error';
-      statusEl.textContent = `設定エラー: ${e.message}`;
-    }
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-
 // --- Disk Manager (右ペイン内蔵 / 同一オリジン・同一ポート) ---
 // HTTP (SSE 含む) は antiX-UI が /diskmanager/ 配下で中継するため、
 // 別のポートや Tailscale serve の追加設定なしでそのまま利用できる。
@@ -4190,438 +4000,83 @@ async function showOpenCodePassword() {
   }
 }
 
-// --- リモートデスクトップ (SelfRDP 内蔵 / この PC 専用) ---
-// SelfRDP の IronRDP WASM クライアントを antiX-UI のタブで動かす。
-// 接続先は 127.0.0.1:3389 固定、方式は自動判定、描画は軽量化固定。
-// アセット配信と Gateway 中継は antiX-UI (3355) が担うため公開ポートは増やさない。
-function showRemoteDesktopStatus(msg, type) {
-  const el = document.getElementById('remotedesktop-status');
-  if (!el) return;
-  el.className = type ? `status-msg show ${type}` : 'status-msg';
-  el.textContent = msg || '';
-}
-
-// 解像度もブラウザ内に保持する (git / サーバーには保存しない)。
-function getRdpResolution() {
-  let value = '1280x800';
-  try { value = localStorage.getItem(RDP_RESOLUTION_KEY) || value; } catch (e) {}
-  const allowed = ['1024x768', '1280x800', '1600x900', '1920x1080', '2560x1440', '3440x1440', '3840x2160'];
-  return allowed.includes(value) ? value : '1280x800';
-}
-
-function saveRdpResolution() {
-  const el = document.getElementById('rdp-resolution');
-  if (!el) return;
-  try { localStorage.setItem(RDP_RESOLUTION_KEY, el.value); } catch (e) {}
-}
-
-// 表示サイズは SelfRDP と同じ3種類。既定は「縮小して全体表示」(比率維持・拡大なし)。
-function getRdpViewMode() {
-  let mode = 'fit';
-  try { mode = localStorage.getItem(RDP_VIEWMODE_KEY) || 'fit'; } catch (e) {}
-  return ['fit', 'fill', 'native'].includes(mode) ? mode : 'fit';
-}
-
-function applyRdpViewMode() {
-  const canvas = document.getElementById('rdp-canvas');
-  const wrap = document.getElementById('rdp-session');
-  const select = document.getElementById('rdp-viewmode');
-  if (!canvas || !wrap || !select) return;
-  const mode = select.value;
-  const cw = canvas.width || 1280;
-  const ch = canvas.height || 800;
-
-  if (mode === 'native') {
-    canvas.style.width = cw + 'px';
-    canvas.style.height = ch + 'px';
-    canvas.style.objectFit = 'contain';
-    wrap.style.overflow = 'auto';
-    // はみ出す場合に中央揃えだと左端までスクロールできないため先頭揃えにする。
-    wrap.style.justifyContent = 'flex-start';
-    wrap.style.alignItems = 'flex-start';
-  } else if (mode === 'fill') {
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.objectFit = 'fill';
-    wrap.style.overflow = 'hidden';
-    wrap.style.justifyContent = 'center';
-    wrap.style.alignItems = 'center';
-  } else {
-    // 縮小して全体表示: 枠に収まる範囲まで縮小するが、拡大はしない。
-    const scale = Math.min(
-      (wrap.clientWidth || cw) / cw,
-      (wrap.clientHeight || ch) / ch,
-      1
-    );
-    canvas.style.width = Math.floor(cw * scale) + 'px';
-    canvas.style.height = Math.floor(ch * scale) + 'px';
-    canvas.style.objectFit = 'contain';
-    wrap.style.overflow = 'hidden';
-    wrap.style.justifyContent = 'center';
-    wrap.style.alignItems = 'center';
+// --- リモート操作 (noVNC / x11vnc) ---
+// 旧 SelfRDP (IronRDP WASM + Devolutions Gateway + xrdp) は廃止し、
+// 実画面 :0 を x11vnc (127.0.0.1:5900) → websockify/noVNC (127.0.0.1:6080) で
+// 配信する方式に置き換えた (導入・公開は /api/opencode-desktop/vnc/* が担う)。
+function remoteVncUrl() {
+  const h = location.hostname;
+  if (h === '127.0.0.1' || h === 'localhost') {
+    return 'http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale';
   }
-  try { localStorage.setItem(RDP_VIEWMODE_KEY, mode); } catch (e) {}
+  return `${location.protocol}//${h}:6080/vnc.html?autoconnect=true&resize=scale`;
+}
+
+function setRemoteVncStatus(msg, kind) {
+  const el = document.getElementById('remote-vnc-status');
+  if (!el) return;
+  el.className = 'status-msg show ' + (kind || 'info');
+  el.textContent = msg;
+}
+
+function showRemoteVncFrame() {
+  const wrap = document.getElementById('remote-vnc-frame-wrap');
+  const frame = document.getElementById('remote-vnc-frame');
+  if (!wrap || !frame) return;
+  wrap.style.display = '';
+  const url = remoteVncUrl();
+  if (frame.getAttribute('src') !== url) frame.setAttribute('src', url);
 }
 
 async function loadRemoteDesktopPage() {
-  const container = document.getElementById('remotedesktop-container');
-  if (!container) return;
-  // 接続中に再描画すると canvas が作り直されてセッションが壊れるため、そのままにする。
-  if (rdpSession) {
-    showRemoteDesktopStatus('接続中です', 'success');
-    return;
-  }
-  container.innerHTML = '<p class="muted">読み込み中<span class="spinner"></span></p>';
-  showRemoteDesktopStatus('', '');
+  const badge = document.getElementById('remote-vnc-badge');
+  const detail = document.getElementById('remote-vnc-detail');
   try {
-    const resp = await fetch('/api/remotedesktop/status');
+    const resp = await fetch('/api/opencode-desktop/vnc/status', { cache: 'no-store' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.success) throw new Error(data.detail || data.message || `HTTP ${resp.status}`);
+    if (badge) {
+      badge.innerHTML = data.installed
+        ? (data.active
+          ? '<span class="badge badge-active">起動中</span>'
+          : '<span class="badge badge-inactive">導入済み (停止中)</span>')
+        : '<span class="badge badge-other">未導入</span>';
+    }
+    if (detail) {
+      detail.textContent = data.installed
+        ? '導入済みです。下の画面を直接操作するか、「画面を開く」で別タブ表示にしてください。'
+        : 'まだ導入されていません。「セットアップする」を押してください (初回は数分かかる場合があります)。';
+    }
+    if (data.installed) showRemoteVncFrame();
+  } catch (e) {
+    if (badge) badge.innerHTML = '<span class="badge badge-other">確認エラー</span>';
+    if (detail) detail.textContent = `状態を確認できませんでした: ${e.message}`;
+  }
+}
+
+async function setupRemoteVnc() {
+  if (!confirm('VNCをセットアップしますか？\n\n'
+      + '・不足している場合は x11vnc / novnc パッケージを導入します\n'
+      + '・runit サービスとして登録し、PC再起動後も自動で起動します\n'
+      + '・Tailscale Serve で HTTPS の 6080 番を公開します (テールネットのみ)\n'
+      + '完了後にこの画面へ実画面を表示します。')) return;
+  setRemoteVncStatus('VNCをセットアップしています... (初回はパッケージ導入のため数分かかる場合があります)', 'info');
+  try {
+    const resp = await fetch('/api/opencode-desktop/vnc/setup', { method: 'POST' });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
-    renderSelfRdpViewer(data);
+    if (!data.success) throw new Error(data.message || 'セットアップに失敗しました');
+    setRemoteVncStatus(data.message || 'セットアップしました。', 'success');
+    await loadRemoteDesktopPage();
   } catch (e) {
-    container.innerHTML = `<p class="muted">状態取得に失敗しました: ${escapeHtml(e.message)}</p>`;
+    setRemoteVncStatus(`セットアップに失敗しました: ${e.message}`, 'error');
   }
 }
 
-function renderSelfRdpViewer(data) {
-  const container = document.getElementById('remotedesktop-container');
-  if (!container) return;
-
-  if (!data.installed) {
-    container.innerHTML = `
-      <div class="stat-card" style="margin-bottom:1rem;">
-        <div style="display:flex;align-items:center;gap:0.5rem;">
-          <span style="font-weight:600;">SelfRDP は未インストールです</span>
-          <span class="badge badge-warn">未導入</span>
-        </div>
-        <div class="muted" style="font-size:0.78rem;margin-top:0.4rem;">
-          SelfRDP (IronRDP WASM クライアント + Devolutions Gateway) をこの PC に導入します。
-          接続先はこの PC (127.0.0.1:3389) に固定され、Tailscale の公開ポートは作りません。
-          antiX-UI の 3355 番経由だけで利用します。処理はターミナルで実行されます。
-        </div>
-        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
-          <button class="btn btn-primary" onclick="installSelfRdp()">インストール</button>
-        </div>
-      </div>
-      <p class="muted">接続には RDP サーバー (xrdp) がこの PC で待受している必要があります。
-      このページ下部の RDP サーバー (xrdp) カードで xrdp をインストール・有効化してください。</p>`;
-    return;
-  }
-
-  let savedUser = '';
-  let savedPassword = '';
-  let savePassword = true;
-  try {
-    savedUser = localStorage.getItem(RDP_USER_KEY) || '';
-    savePassword = localStorage.getItem(RDP_SAVE_PASSWORD_KEY) !== '0';
-    if (savePassword) savedPassword = localStorage.getItem(RDP_PASSWORD_KEY) || '';
-  } catch (e) {}
-  const user = savedUser || data.user || '';
-  const resolutions = ['1024x768', '1280x800', '1600x900', '1920x1080', '2560x1440', '3440x1440', '3840x2160'];
-  const resolution = getRdpResolution();
-  const options = resolutions.map(r => `<option value="${r}"${r === resolution ? ' selected' : ''}>${r.replace('x', ' × ')}</option>`).join('');
-  const viewMode = getRdpViewMode();
-
-  container.innerHTML = `
-    <div class="stat-card" style="margin-bottom:1rem;">
-      <div style="display:flex;align-items:center;gap:0.5rem;">
-        <span style="font-weight:600;">接続先: この PC</span>
-        <span class="badge ${data.active ? 'badge-active' : 'badge-inactive'}">${data.active ? 'サービス稼働中' : 'サービス未稼働'}</span>
-      </div>
-      <div class="muted" style="font-size:0.78rem;margin-top:0.4rem;">
-        127.0.0.1:3389 に固定しています。接続方式は自動判定、描画は軽量化固定です。
-        新しい公開ポートは作らず、antiX-UI と同じ 3355 番経由で接続します。
-        ユーザー名とパスワードはこの PC のログイン情報 (xrdp の認証) です。
-      </div>
-    </div>
-    <div class="stat-card" style="margin-bottom:1rem;">
-      <div class="rdp-form-grid">
-        <div class="form-group" style="margin-bottom:0;">
-          <label for="selfrdp-username">ユーザー名</label>
-          <input type="text" id="selfrdp-username" autocomplete="username" value="${escapeAttr(user)}">
-        </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label for="selfrdp-password">パスワード (任意)</label>
-          <input type="password" id="selfrdp-password" autocomplete="current-password" placeholder="不要なら空欄" value="${escapeAttr(savedPassword)}">
-        </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label for="rdp-resolution">解像度</label>
-          <select id="rdp-resolution" onchange="saveRdpResolution()">${options}</select>
-        </div>
-        <div class="form-group" style="margin-bottom:0;display:flex;align-items:center;">
-          <label for="rdp-save-password" style="display:flex;align-items:center;gap:0.4rem;margin:0;cursor:pointer;">
-            <input type="checkbox" id="rdp-save-password" ${savePassword ? 'checked' : ''}> パスワードを保存
-          </label>
-        </div>
-      </div>
-      <div class="rdp-toolbar" style="margin-top:0.9rem;">
-        <select id="rdp-viewmode" onchange="applyRdpViewMode()" title="表示サイズ" style="padding:0.35rem 0.5rem;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:0.8rem;">
-          <option value="fit"${viewMode === 'fit' ? ' selected' : ''}>縮小して全体表示</option>
-          <option value="fill"${viewMode === 'fill' ? ' selected' : ''}>ウィンドウに合わせる</option>
-          <option value="native"${viewMode === 'native' ? ' selected' : ''}>原寸大</option>
-        </select>
-        <button class="btn btn-primary" id="btn-rdp-connect" onclick="connectRemoteDesktop()">接続</button>
-        <button class="btn btn-secondary" id="btn-rdp-disconnect" onclick="disconnectRemoteDesktop()" disabled>切断</button>
-        <button class="btn btn-secondary" onclick="sendRdpKeys([0x29])" title="半角/全角">半角/全角</button>
-        <button class="btn btn-secondary" onclick="sendRdpKeys([125])" title="変換">変換</button>
-        <button class="btn btn-secondary" onclick="sendRdpKeys([123])" title="無変換">無変換</button>
-        <button class="btn btn-secondary" onclick="sendRdpKeys([29,56,83])" title="Ctrl+Alt+Del">Ctrl+Alt+Del</button>
-        <button class="btn btn-secondary" onclick="sendRdpKeys([91])" title="Windowsキー">Win</button>
-        <button class="btn btn-secondary" onclick="sendRdpKeys([56,15])" title="Alt+Tab">Alt+Tab</button>
-        <button class="btn btn-secondary" onclick="toggleRdpFullscreen()">全画面</button>
-      </div>
-      <div class="muted" style="font-size:0.75rem;margin-top:0.6rem;">
-        保存したパスワードはこのブラウザ内 (localStorage) にだけ保持され、gitリポジトリやサーバーのファイルには保存されません。
-      </div>
-    </div>
-    <div id="rdp-session" class="rdp-session" style="display:none;"><canvas id="rdp-canvas" tabindex="0"></canvas></div>`;
+function openRemoteVnc() {
+  window.open(remoteVncUrl(), '_blank');
 }
 
-function installSelfRdp() {
-  if (!confirm('SelfRDP をこの PC にインストールしますか？\n\n'
-      + '・Devolutions Gateway と IronRDP WASM クライアントを ~/workspace/selfrdp/selfrdp-main に導入します\n'
-      + '・接続先はこの PC (127.0.0.1:3389) 固定です\n'
-      + '・Tailscale Serve の公開ポートは作らず、antiX-UI (3355) 経由だけで利用します\n'
-      + '・処理はターミナルで実行されます。完了後に「更新」を押してください。')) return;
-  sendToTerminal(
-    'sudo bash "$HOME/workspace/antixui/antixui-main/selfrdp/install-selfrdp-antix.sh"',
-    'SelfRDP のインストールをターミナルで実行します。完了後に「更新」を押してください。'
-  );
-}
-
-// IronRDP の WASM は antiX-UI と同一オリジンで配信する (公開ポート追加なし)。
-async function loadRdpModule() {
-  if (!rdpModule) {
-    rdpModule = await import('/api/remotedesktop/assets/pkg/ironrdp_web.js');
-  }
-  // wasm-bindgen の初期化関数は default export (SelfRDP の `import init, {...}` と同じ)。
-  // 動的 import では名前空間の .default から取得する必要がある。
-  const init = rdpModule.default;
-  if (typeof init !== 'function') {
-    throw new Error('IronRDP の初期化関数を読み込めませんでした');
-  }
-  await init();
-  rdpModule.setup('info');
-  return rdpModule;
-}
-
-async function connectRemoteDesktop() {
-  const connectBtn = document.getElementById('btn-rdp-connect');
-  const username = (document.getElementById('selfrdp-username')?.value || '').trim();
-  const password = document.getElementById('selfrdp-password')?.value || '';
-  const res = (document.getElementById('rdp-resolution')?.value || '1280x800').split('x');
-  const width = Number(res[0]) || 1280;
-  const height = Number(res[1]) || 800;
-  if (!username) {
-    showRemoteDesktopStatus('ユーザー名を入力してください', 'error');
-    return;
-  }
-  if (connectBtn) connectBtn.disabled = true;
-
-  try {
-    showRemoteDesktopStatus('IronRDP を初期化中...', 'info');
-    const mod = await loadRdpModule();
-
-    // 方式は自動判定に固定 (UI では選択させない)。
-    let credssp = true;
-    try {
-      const pr = await fetch('/api/remotedesktop/probe');
-      const pj = await pr.json();
-      if (pj.ok) credssp = !!pj.credssp;
-    } catch (e) { /* 判定できない場合は既定値を使う */ }
-
-    showRemoteDesktopStatus('接続トークンを取得中...', 'info');
-    const tr = await fetch('/api/remotedesktop/token');
-    const tj = await tr.json().catch(() => ({}));
-    if (!tr.ok || !tj.ok) {
-      throw new Error(tj.detail || tj.message || 'トークン取得に失敗しました');
-    }
-
-    showRemoteDesktopStatus('接続中...', 'info');
-    const canvas = document.getElementById('rdp-canvas');
-    const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-    const builder = new mod.SessionBuilder()
-      .destination('127.0.0.1')
-      .proxyAddress(`${protocol}://${location.host}/ws/remotedesktop/jet`)
-      .authToken(tj.token)
-      .username(username)
-      .password(password)
-      .desktopSize(new mod.DesktopSize(width, height))
-      .renderCanvas(canvas)
-      .setCursorStyleCallbackContext(canvas)
-      .setCursorStyleCallback(() => {})
-      .extension(new mod.Extension('enable_credssp', credssp))
-      // 描画軽量化 (壁紙・フォントスムージング・メニューアニメ等を無効化)
-      .extension(new mod.Extension('performance_flags', 0x87));
-
-    rdpSession = await builder.connect();
-    rdpConnected = true;
-
-    // 認証成功後にだけ保存する (誤ったパスワードを残さないため)。
-    // 保存先はブラウザの localStorage のみで、git / サーバーには書き込まない。
-    try {
-      const saveEl = document.getElementById('rdp-save-password');
-      const shouldSave = !saveEl || saveEl.checked;
-      localStorage.setItem(RDP_USER_KEY, username);
-      if (shouldSave) {
-        localStorage.setItem(RDP_SAVE_PASSWORD_KEY, '1');
-        localStorage.setItem(RDP_PASSWORD_KEY, password);
-      } else {
-        localStorage.setItem(RDP_SAVE_PASSWORD_KEY, '0');
-        localStorage.removeItem(RDP_PASSWORD_KEY);
-      }
-    } catch (e) {}
-
-    const sessionEl = document.getElementById('rdp-session');
-    if (sessionEl) sessionEl.style.display = 'block';
-    bindRemoteDesktopInput(canvas, rdpSession);
-    const disconnectBtn = document.getElementById('btn-rdp-disconnect');
-    if (disconnectBtn) disconnectBtn.disabled = false;
-    showRemoteDesktopStatus('接続しました', 'success');
-
-    const info = await rdpSession.run();
-    showRemoteDesktopStatus('セッション終了: ' + (info && info.reason ? info.reason() : '切断'), 'info');
-    disconnectRemoteDesktop(false);
-  } catch (err) {
-    const detail = err && err.backtrace ? err.backtrace() : String(err);
-    // サーバー側の認証拒否は "disconnect provider ultimatum" として通知される。
-    // この PC のログイン情報が必要であることを明示する。
-    if (/ultimatum|authentication|credential|password/i.test(detail)) {
-      showRemoteDesktopStatus(
-        '認証に失敗しました。このPCのログインユーザー名とパスワードを入力してください。'
-        + ' (初期値のユーザー名: ' + escapeHtml((document.getElementById('selfrdp-username')?.value || '').trim()) + ')',
-        'error'
-      );
-    } else if (rdpConnected) {
-      showRemoteDesktopStatus('セッションが切断されました: ' + detail, 'error');
-    } else {
-      showRemoteDesktopStatus('接続に失敗しました: ' + detail, 'error');
-    }
-    disconnectRemoteDesktop(false);
-  } finally {
-    if (connectBtn) connectBtn.disabled = false;
-  }
-}
-
-function disconnectRemoteDesktop(ask = true) {
-  if (ask && rdpSession && !confirm('接続を切断しますか？')) return;
-  if (rdpInputAbort) {
-    rdpInputAbort.abort();
-    rdpInputAbort = null;
-  }
-  if (rdpResizeObserver) {
-    rdpResizeObserver.disconnect();
-    rdpResizeObserver = null;
-  }
-  if (rdpSession) {
-    try { rdpSession.shutdown(); } catch (e) {}
-    rdpSession = null;
-  }
-  rdpConnected = false;
-  const sessionEl = document.getElementById('rdp-session');
-  if (sessionEl) sessionEl.style.display = 'none';
-  const disconnectBtn = document.getElementById('btn-rdp-disconnect');
-  if (disconnectBtn) disconnectBtn.disabled = true;
-  if (ask) showRemoteDesktopStatus('切断しました', 'info');
-}
-
-function toggleRdpFullscreen() {
-  const el = document.getElementById('rdp-session');
-  if (!el || el.style.display === 'none') return;
-  if (document.fullscreenElement) document.exitFullscreen();
-  else if (el.requestFullscreen) el.requestFullscreen();
-}
-
-// SelfRDP と同じ PS/2 スキャンコード表。日本語キーボードの特殊キーも送れるようにする。
-const RDP_SCANCODES = {
-  KeyA:30,KeyB:48,KeyC:46,KeyD:32,KeyE:18,KeyF:33,KeyG:34,KeyH:35,KeyI:23,KeyJ:36,KeyK:37,KeyL:38,
-  KeyM:50,KeyN:49,KeyO:24,KeyP:25,KeyQ:16,KeyR:19,KeyS:31,KeyT:20,KeyU:22,KeyV:47,KeyW:17,KeyX:45,KeyY:21,KeyZ:44,
-  Digit0:11,Digit1:2,Digit2:3,Digit3:4,Digit4:5,Digit5:6,Digit6:7,Digit7:8,Digit8:9,Digit9:10,
-  Enter:28,Escape:1,Backspace:14,Tab:15,Space:57,ShiftLeft:42,ShiftRight:54,ControlLeft:29,ControlRight:97,
-  AltLeft:56,AltRight:100,MetaLeft:91,ArrowUp:72,ArrowDown:80,ArrowLeft:75,ArrowRight:77,
-  F1:59,F2:60,F3:61,F4:62,F5:63,F6:64,F7:65,F8:66,F9:67,F10:68,F11:87,F12:88,
-  Minus:12,Equal:13,BracketLeft:26,BracketRight:27,Backslash:43,Semicolon:39,Quote:40,
-  Comma:51,Period:52,Slash:53,Backquote:41,CapsLock:58,Delete:83,Home:71,End:79,PageUp:73,PageDown:81,
-  IntlYen:124,KanaMode:112,Hiragana:113,NonConvert:123,Convert:125,
-};
-
-function rdpSendTransaction(events) {
-  if (!rdpSession || !rdpModule || !events.length) return;
-  const transaction = new rdpModule.InputTransaction();
-  events.forEach(e => transaction.addEvent(e));
-  try { rdpSession.applyInputs(transaction); } catch (e) {}
-}
-
-function sendRdpKeys(codes) {
-  if (!rdpSession || !rdpModule) {
-    showRemoteDesktopStatus('接続中ではありません', 'error');
-    return;
-  }
-  rdpSendTransaction(codes.map(c => rdpModule.DeviceEvent.keyPressed(c)));
-  setTimeout(() => {
-    rdpSendTransaction(codes.slice().reverse().map(c => rdpModule.DeviceEvent.keyReleased(c)));
-  }, 90);
-  const canvas = document.getElementById('rdp-canvas');
-  if (canvas) canvas.focus();
-}
-
-function bindRemoteDesktopInput(canvas, session) {
-  if (rdpInputAbort) rdpInputAbort.abort();
-  const ac = new AbortController();
-  rdpInputAbort = ac;
-  const opt = { signal: ac.signal };
-
-  canvas.addEventListener('mousemove', e => {
-    const r = canvas.getBoundingClientRect();
-    const cw = canvas.width || 1280, ch = canvas.height || 800;
-    const mode = (document.getElementById('rdp-viewmode')?.value) || getRdpViewMode();
-    let x, y;
-    if (mode === 'fill') {
-      // 比率を無視して枠いっぱいに伸ばしているため、縦横別に換算する。
-      x = (e.clientX - r.left) * cw / r.width;
-      y = (e.clientY - r.top) * ch / r.height;
-    } else {
-      // fit / native は要素自体が比率維持でリサイズされるためレターボックスは無い。
-      const s = Math.min(r.width / cw, r.height / ch) || 1;
-      x = (e.clientX - r.left) / s;
-      y = (e.clientY - r.top) / s;
-    }
-    rdpSendTransaction([rdpModule.DeviceEvent.mouseMove(x, y)]);
-  }, opt);
-  canvas.addEventListener('mousedown', e => rdpSendTransaction([rdpModule.DeviceEvent.mouseButtonPressed(e.button)]), opt);
-  canvas.addEventListener('mouseup', e => rdpSendTransaction([rdpModule.DeviceEvent.mouseButtonReleased(e.button)]), opt);
-  canvas.addEventListener('wheel', e => {
-    e.preventDefault();
-    rdpSendTransaction([rdpModule.DeviceEvent.wheelRotations(true, e.deltaY > 0 ? -1 : 1, 0)]);
-  }, { passive: false, signal: ac.signal });
-  canvas.addEventListener('keydown', e => {
-    const sc = RDP_SCANCODES[e.code];
-    if (sc !== undefined) {
-      e.preventDefault();
-      rdpSendTransaction([rdpModule.DeviceEvent.keyPressed(sc)]);
-    }
-  }, opt);
-  canvas.addEventListener('keyup', e => {
-    const sc = RDP_SCANCODES[e.code];
-    if (sc !== undefined) {
-      e.preventDefault();
-      rdpSendTransaction([rdpModule.DeviceEvent.keyReleased(sc)]);
-    }
-  }, opt);
-
-  // 表示モードを適用する。IronRDP が canvas の実サイズを決めるのはrun()開始後なので、
-  // すぐ + 少し遅れてにも適用し直す (SelfRDP と同じ)。
-  applyRdpViewMode();
-  setTimeout(applyRdpViewMode, 200);
-  setTimeout(applyRdpViewMode, 1000);
-  if (rdpResizeObserver) rdpResizeObserver.disconnect();
-  if (typeof ResizeObserver !== 'undefined') {
-    rdpResizeObserver = new ResizeObserver(() => applyRdpViewMode());
-    rdpResizeObserver.observe(document.getElementById('rdp-session'));
-  }
-  window.addEventListener('resize', applyRdpViewMode, { signal: ac.signal });
-  canvas.focus();
-}
 
 // --- Disk Manager ---
 
