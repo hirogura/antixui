@@ -6025,6 +6025,224 @@ async def opencode_headless_script():
     return {"success": True, "path": dest}
 
 
+# ============================================================
+# 8.5c Webアプリ: VNC同時表示 (このPCの画面を右側に同時表示)
+# ============================================================
+# OpenCode Web (ブラウザ版) では GUI プラグインが実行されないため、
+# 「OpenCode (左) + このPCの画面 (右)」の分割ページを noVNC の
+# Web ルート (/usr/share/novnc/screen.html) に置いて表示する。
+# バックエンドは実画面 :0 を配信する x11vnc (127.0.0.1:5900) と
+# websockify/noVNC (127.0.0.1:6080) の2本の runit サービスで、
+# Tailscale Serve (HTTPS:6080) でテールネット内のみ公開する。
+# 分割ページ本体は同梱の static/vnc-screen.html を配置する。
+# いずれも冪等で、初回はパッケージ導入から行う。
+VNC_SERVE_PORT = 6080
+VNC_RFB_PORT = 5900
+VNC_SCREEN_NAME = "screen.html"
+_OPENCODE_VNC_LOCK = asyncio.Lock()
+
+
+def _vnc_x11vnc_run_script(username: str, home: str) -> str:
+    """実画面 (:0) を localhost:5900 で配信する x11vnc の run スクリプト (要バリデーション済み入力)。"""
+    lines = [
+        "#!/bin/sh",
+        "# antixui-managed: VNC同時表示用 x11vnc (実画面 :0 を localhost のみで配信)",
+        "exec 2>&1",
+        f"export HOME={home}",
+        "# X (:0) が上がるまで待つ",
+        "while [ ! -S /tmp/.X11-unix/X0 ]; do sleep 2; done",
+        "sleep 2",
+        f"exec setpriv --reuid={username} --regid={username} --init-groups --inh-caps=-all "
+        f"env DISPLAY=:0 XAUTHORITY={home}/.Xauthority "
+        f"/usr/bin/x11vnc -display :0 -localhost -forever -shared -nopw "
+        f"-rfbport {VNC_RFB_PORT} -quiet -o /var/log/x11vnc.log",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _vnc_novnc_run_script(username: str, home: str) -> str:
+    """websockify/noVNC (127.0.0.1:6080 -> 5900) の run スクリプト (要バリデーション済み入力)。"""
+    lines = [
+        "#!/bin/sh",
+        "# antixui-managed: VNC同時表示用 websockify/noVNC (127.0.0.1:6080 から 5900 へ中継)",
+        "exec 2>&1",
+        f"export HOME={home}",
+        f"exec setpriv --reuid={username} --regid={username} --init-groups --inh-caps=-all "
+        f"/usr/bin/websockify --web=/usr/share/novnc "
+        f"127.0.0.1:{VNC_SERVE_PORT} 127.0.0.1:{VNC_RFB_PORT} "
+        f">>/var/log/novnc.log 2>&1",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+async def _write_vnc_runit_service(name: str, content: str) -> bool:
+    """runit サービス定義 (/etc/sv/<name>/run + log/run) を配置し有効化する (冪等)。"""
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        return False
+    run_path = f"/etc/sv/{name}/run"
+    tmp_path = run_path + ".antixui-tmp"
+    log_content = "#!/bin/sh\nexec svlogd -tt ./main\n"
+    # 実行中の sh は旧 inode を保持するため、tmp へ書いて mv で原子的に置き換える
+    r = await run_cmd(
+        f"{_sudo(f'mkdir -p /etc/sv/{name}/log/main')}"
+        f" && printf %s {shlex.quote(content)} | {_sudo('tee ' + shlex.quote(tmp_path))} >/dev/null"
+        f" && {_sudo('chmod 755 ' + shlex.quote(tmp_path))}"
+        f" && {_sudo('mv ' + shlex.quote(tmp_path) + ' ' + shlex.quote(run_path))}"
+        f" && printf %s {shlex.quote(log_content)} | {_sudo(f'tee /etc/sv/{name}/log/run')} >/dev/null"
+        f" && {_sudo(f'chmod 755 /etc/sv/{name}/log/run')}"
+        f" && {_sudo(f'ln -sfn /etc/sv/{name} /etc/service/{name}')}",
+        timeout=30,
+    )
+    if r["returncode"] != 0:
+        await run_cmd(_sudo(f"rm -f {shlex.quote(tmp_path)}"), timeout=10)
+        return False
+    # runsvdir が supervise/ok を作るまで待つ (supervise は root 700 のため sudo で確認)
+    for _ in range(15):
+        t = await run_cmd(_sudo(f"test -e /etc/service/{name}/supervise/ok"), timeout=10)
+        if t["returncode"] == 0:
+            break
+        await asyncio.sleep(1)
+    return True
+
+
+async def _tailscale_serve_configured(port: int) -> bool:
+    """Tailscale Serve の指定ポートが設定されているか (設定先は問わない)。"""
+    ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
+    try:
+        cfg = json.loads(ts["stdout"])
+        tcp = (cfg.get("TCP") or {}).get(str(port))
+        web = any(f":{port}" in name for name in (cfg.get("Web") or {}))
+        return bool(tcp or web)
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        return False
+
+
+async def _ensure_tailscale_serve(port: int, target_port: int) -> tuple[bool, str]:
+    """指定ポートの Serve を localhost の target_port へ向けて設定する (冪等)。"""
+    if await _tailscale_serve_configured(port):
+        return True, ""
+    cmd = (f"{_sudo('tailscale serve --bg')} --https={port} "
+           f"http://127.0.0.1:{target_port}")
+    r = await run_cmd(cmd, timeout=30)
+    if r["returncode"] == 0 and await _tailscale_serve_configured(port):
+        return True, ""
+    detail = ((r["stderr"] or r["stdout"] or "").strip().splitlines() or [""])[-1]
+    return False, detail
+
+
+async def _install_vnc_screen_html() -> bool:
+    """同梱の分割ページ (static/vnc-screen.html) を noVNC の Web ルートへ配置する。"""
+    src = BASE_DIR / "static" / "vnc-screen.html"
+    try:
+        content = src.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    dest = f"/usr/share/novnc/{VNC_SCREEN_NAME}"
+    tmp_path = dest + ".antixui-tmp"
+    r = await run_cmd(
+        f"printf %s {shlex.quote(content)} | {_sudo('tee ' + shlex.quote(tmp_path))} >/dev/null"
+        f" && {_sudo('chmod 644 ' + shlex.quote(tmp_path))}"
+        f" && {_sudo('mv ' + shlex.quote(tmp_path) + ' ' + shlex.quote(dest))}",
+        timeout=30,
+    )
+    if r["returncode"] != 0:
+        await run_cmd(_sudo(f"rm -f {shlex.quote(tmp_path)}"), timeout=10)
+        return False
+    return True
+
+
+def _vnc_screen_healthy_sync(timeout: float = 2.0) -> bool:
+    """127.0.0.1:6080 で分割ページが HTTP 200 を返すか。"""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read(1)
+            return resp.status == 200
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False
+
+
+@app.get("/api/opencode-desktop/vnc/status")
+async def opencode_vnc_screen_status():
+    """VNC同時表示の導入状態と表示 URL を返す。"""
+    installed = os.path.lexists("/etc/service/x11vnc") and os.path.lexists("/etc/service/novnc")
+    active = False
+    if installed:
+        active = await svc_is_active("x11vnc") and await svc_is_active("novnc")
+    url = None
+    if installed:
+        base = await _tailscale_https_url(VNC_SERVE_PORT)
+        url = f"{base}{VNC_SCREEN_NAME}" if base else f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}"
+    return {"success": True, "installed": installed, "active": active, "url": url}
+
+
+@app.post("/api/opencode-desktop/vnc/setup")
+async def opencode_vnc_screen_setup():
+    """VNC同時表示を導入する (パッケージ導入・runit登録・分割ページ配置・Serve公開・起動確認)。
+
+    画面 (実デスクトップ :0) は x11vnc が localhost:5900 で配信し、
+    websockify/noVNC が 127.0.0.1:6080 で受けて Tailscale Serve (HTTPS:6080)
+    でテールネット内のみ公開する。分割ページを開くと OpenCode (左) と
+    このPCの画面 (右) を同時表示できる。すべて冪等。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"success": False, "message": f"ユーザー {username} が見つかりません。"}
+    if username == "root" or uid < 1000:
+        return {"success": False,
+                "message": "ログインユーザーを特定できませんでした。root で起動しないためセットアップを中止します。"}
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", username) \
+            or not re.fullmatch(r"/[A-Za-z0-9._/-]+", home):
+        return {"success": False, "message": "プライマリユーザーの情報が想定外です。セットアップを中止します。"}
+    async with _OPENCODE_VNC_LOCK:
+        # 1. パッケージ (x11vnc 本体と noVNC/websockify)
+        if not (shutil.which("x11vnc") and shutil.which("websockify")):
+            r = await run_cmd(_sudo("apt-get install -y x11vnc novnc"), timeout=900)
+            if r["returncode"] != 0:
+                detail = ((r["stderr"] or r["stdout"] or "").strip()[-500:])
+                return {"success": False,
+                        "message": f"VNC用パッケージ (x11vnc / novnc) の導入に失敗しました。{detail}"}
+        await run_cmd(_sudo(f"tailscale set --operator={shlex.quote(username)}"), timeout=30)
+        # 2. runit サービス2本 (定義の配置から sv 再起動まで)
+        if not await _write_vnc_runit_service("x11vnc", _vnc_x11vnc_run_script(username, home)):
+            return {"success": False,
+                    "message": "x11vnc サービス定義 (/etc/sv/x11vnc/run) の作成に失敗しました。"}
+        if not await _write_vnc_runit_service("novnc", _vnc_novnc_run_script(username, home)):
+            return {"success": False,
+                    "message": "novnc サービス定義 (/etc/sv/novnc/run) の作成に失敗しました。"}
+        for svc in ("x11vnc", "novnc"):
+            await run_cmd(f"{_sudo('env SVDIR=' + RUNIT_SERVICE_DIR + ' sv')} restart {svc}",
+                          timeout=60)
+        # 3. 分割ページを noVNC の Web ルートへ配置する
+        if not await _install_vnc_screen_html():
+            return {"success": False,
+                    "message": f"分割ページ ({VNC_SCREEN_NAME}) を /usr/share/novnc へ配置できませんでした。"}
+        # 4. Tailscale Serve で公開する (テールネットのみ)
+        ok, detail = await _ensure_tailscale_serve(VNC_SERVE_PORT, VNC_SERVE_PORT)
+        # 5. 起動確認 (分割ページが返るまで最大25秒待つ)
+        healthy = False
+        for _ in range(25):
+            if await asyncio.to_thread(_vnc_screen_healthy_sync):
+                healthy = True
+                break
+            await asyncio.sleep(1)
+        base = await _tailscale_https_url(VNC_SERVE_PORT)
+        url = f"{base}{VNC_SCREEN_NAME}" if base else f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}"
+        msg = "VNC同時表示の準備ができました。"
+        if healthy:
+            msg += "起動を確認しました。"
+        else:
+            msg += "まだ応答が確認できません。数十秒待ってから再度ボタンを押してください。"
+        if not ok:
+            msg += f" ただし Tailscale Serve の設定に失敗しました: {detail}"
+        elif not base:
+            msg += " (Tailscale のホスト名が取得できないため localhost の URL を返しています)"
+        return {"success": True, "message": msg, "url": url, "healthy": healthy}
+
+
 # --- 8.6 ノートPC 蓋閉じでもスリープしない設定 (antiX: acpid) ---
 # antiX では systemd-logind が無いため、acpi-support の /etc/default/acpi-support
 # で LID_SLEEP を制御する (イベント毎に /etc/acpi/lid.sh が読み直すため再起動不要)。

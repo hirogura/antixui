@@ -28,7 +28,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | リモート操作 | SelfRDP (IronRDP WASM) を内蔵し、このPCの画面 (xrdp 経由で 127.0.0.1:3389) をブラウザタブ内に表示・操作可能 (ユーザー名/パスワード/解像度指定、ペアリングリンクとパスワード確認にも対応)。あわせて xrdp + xorgxrdp の導入・有効化/無効化 (runitサービス登録、TLS 用 ssl-cert グループ付与を含む) と RDP ログイン用ユーザー/パスワードの設定も行えます。なお、このテスト環境では xrdp のログイン画面表示と認証までは確認できましたが、デスクトップセッションへの接続 (Xorg セッション確立) は xrdp 側の問題で失敗しました |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外設定、cronスケジュール設定。導入もWebから実施可能 |
-| アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化 (起動監視・自動復旧付き)・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動 (応答確認付き)、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |
+| アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化 (起動監視・自動復旧付き)・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動 (応答確認付き)、VNC同時表示 (このPCの実画面を x11vnc/noVNC (Tailscale Serve 6080) で配信し、OpenCode (左) + 画面 (右) の分割ページを開く)、ノートPCの蓋閉じスリープ抑止 (acpid)、SSHセキュリティ (Tailnet内限定 / 無効化) |
 | antiX-UI一括管理 | Tailnet内で稼働中の antiX-UI / ubuntu-UI を自動検出して一覧表示。ピン留めしたサーバーをページ上部に固定表示 |
 | システム操作 | antiX-UIのリフレッシュ・再起動・アップデート (セルフアップデート)、PC本体の再起動・シャットダウン |
 
@@ -232,12 +232,13 @@ sudo env SVDIR=/etc/service sv stop antixui
     ├── /vmmanager/      → VM Manager + noVNC (同梱、SSH WS/websockify 中継)
     ├── /easylxd/        → Easy LXD (同梱、HTTP/SSE/WebSocket 中継)
     ├── 画面表示         → SelfRDP (同梱、WASM 配信 / Gateway WebSocket 中継 → xrdp:3389)
-    └── OpenCode Desktop → 導入と URL/ペアリンク/パスワード表示、再起動 (配信自体は下記)
+    └── OpenCode Desktop → 導入と URL/ペアリンク/パスワード表示、再起動、VNC同時表示 (配信自体は下記)
                           ※ どれも追加の公開ポートは不要
 
 [別サービス・Tailscale Serve 経由]
     ├── Ventoy-UI :3363  (同梱ソースから導入、別タブで開く)
-    └── OpenCode :3379   (opencode serve --service へのプロキシ。antiX-UI とは別公開)
+    ├── OpenCode :3379   (opencode serve --service へのプロキシ。antiX-UI とは別公開)
+    └── VNC :6080        (VNC同時表示: noVNC へのプロキシ。antiX-UI とは別公開)
 ```
 
 ## 旧 antixui (v0.x) からの変更点
