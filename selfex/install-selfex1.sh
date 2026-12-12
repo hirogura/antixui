@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  selfEx v2.2.8 セットアップスクリプト（GitHub版）
+#  selfEx v.3.1.0 セットアップスクリプト（GitHub版）
 #  - https://github.com/hirogura/selfex からクローン
 #  - workspace 配下の selfex/selfex-main に配置、/ をブラウズ対象
 #  - ポート 3362 / systemd サービス / Tailscale Serve 対応（Tailnet内のみHTTPS公開）
@@ -92,6 +92,11 @@ install_nodejs() {
     echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_VERSION_TO_INSTALL}.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list >/dev/null
     apt-get update -qq
     apt-get install -y -qq nodejs
+    # NodeSource 版 nodejs には通常 npm が含まれるが、Debian 公式版には
+    # npm が含まれない (別パッケージ) ため、万一無い場合は追加で入れる
+    if ! command -v npm >/dev/null 2>&1; then
+      apt-get install -y -qq npm || true
+    fi
   elif [ -f /etc/redhat-release ]; then
     info "RHEL/CentOS を検出。NodeSource からインストールします..."
     curl -fsSL https://rpm.nodesource.com/setup_${NODE_VERSION_TO_INSTALL}.x | bash -
@@ -136,7 +141,14 @@ if [ "$NODE_VERSION" -lt "$NODE_MIN_VERSION" ]; then
   warn "Node.js v${NODE_VERSION} は古いです (必要: v${NODE_MIN_VERSION}以上)"
   install_nodejs
 fi
-command -v npm >/dev/null 2>&1 || die "npm が見つかりません"
+# Debian 公式の nodejs には npm が含まれないため、node があっても
+# npm が無いケースがある。その場合は死なずにインストールを試みる。
+if ! command -v npm >/dev/null 2>&1; then
+  warn "npm が見つかりません。Node.js (npm 含む) のインストールを試みます..."
+  install_nodejs
+  hash -r 2>/dev/null || true
+fi
+command -v npm >/dev/null 2>&1 || die "npm が見つかりません (手動で sudo apt-get install -y npm などを実行してから再実行してください)"
 ensure_deps
 command -v git >/dev/null 2>&1 || die "git が見つかりません"
 ok "前提 OK (Node.js v$(node -v), git 利用可)"
@@ -282,7 +294,7 @@ fi
 # ── 完了サマリー ──────────────────────────────────────────────────────────────
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-ok "selfEx v2.2.8 セットアップ完了！"
+ok "selfEx v.3.1.0 セットアップ完了！"
 echo ""
 if [ "$SKIP_SERVE" = "1" ]; then
   echo "  selfEx : ubuntu-UI の右ペイン (selfEx タブ) から利用"

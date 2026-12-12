@@ -1,6 +1,6 @@
 {
   "name": "selfex",
-  "version": "2.2.8",
+  "version": "3.1.0",
   "description": "selfEx - Modern file manager with SVG icons",
   "main": "server.js",
   "scripts": {
