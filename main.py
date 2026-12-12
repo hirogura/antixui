@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.0.1")
+app = FastAPI(title="antiX-UI", version="3.1.0")
 
 
 @app.middleware("http")
@@ -6321,7 +6321,7 @@ BING_WP_REPO_SCRIPT = str(BASE_DIR / "bing-wallpaper.sh")
 BING_WP_SCRIPT = "/usr/local/bin/bing-wallpaper"
 BING_WP_CRON = "/etc/cron.d/bing-wallpaper"
 BING_WP_CRON_CONTENT = (
-    "# /etc/cron.d/bing-wallpaper -- antiX-UI が管理しています (v.3.1.1)\n"
+    "# /etc/cron.d/bing-wallpaper -- antiX-UI が管理しています (v.3.1.0)\n"
     "# 毎日 07:30 と PC 起動時に Bing の今日の画像を取得し GNOME のデスクトップ壁紙に設定します\n"
     "# (その日の画像を取得済みの場合はスクリプト側でダウンロードをスキップします)\n"
     "SHELL=/bin/bash\n"
