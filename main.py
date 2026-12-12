@@ -21,6 +21,7 @@ import shutil
 import select
 import shlex
 import signal
+import socket
 import ssl
 import struct
 import subprocess
@@ -46,7 +47,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.0.0")
+app = FastAPI(title="antiX-UI", version="3.0.1")
 
 
 @app.middleware("http")
@@ -5598,10 +5599,14 @@ def _vnc_x11vnc_run_script(username: str, home: str) -> str:
         "# X (:0) が上がるまで待つ",
         "while [ ! -S /tmp/.X11-unix/X0 ]; do sleep 2; done",
         "sleep 2",
+        # ログは x11vnc の -o ではなく exec 2>&1 経由で runit の svlogd へ出す。
+        # -o /var/log/x11vnc.log だと setpriv で権限を落とした後に x11vnc が
+        # そのファイルを開こうとして Permission denied で即終了し、runit の
+        # 再起動ループになった (5900 が開かず noVNC が接続失敗になる)。
         f"exec setpriv --reuid={username} --regid={username} --init-groups --inh-caps=-all "
         f"env DISPLAY=:0 XAUTHORITY={home}/.Xauthority "
         f"/usr/bin/x11vnc -display :0 -localhost -forever -shared -nopw "
-        f"-rfbport {VNC_RFB_PORT} -quiet -o /var/log/x11vnc.log",
+        f"-rfbport {VNC_RFB_PORT} -quiet",
     ]
     return "\n".join(lines) + "\n"
 
@@ -5613,10 +5618,10 @@ def _vnc_novnc_run_script(username: str, home: str) -> str:
         "# antixui-managed: VNC同時表示用 websockify/noVNC (127.0.0.1:6080 から 5900 へ中継)",
         "exec 2>&1",
         f"export HOME={home}",
+        # こちらも標準出力/標準エラーを runit の svlogd へ出す (ファイルへ直書きしない)
         f"exec setpriv --reuid={username} --regid={username} --init-groups --inh-caps=-all "
         f"/usr/bin/websockify --web=/usr/share/novnc "
-        f"127.0.0.1:{VNC_SERVE_PORT} 127.0.0.1:{VNC_RFB_PORT} "
-        f">>/var/log/novnc.log 2>&1",
+        f"127.0.0.1:{VNC_SERVE_PORT} 127.0.0.1:{VNC_RFB_PORT}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -5697,16 +5702,33 @@ async def _install_vnc_screen_html() -> bool:
     return True
 
 
+def _vnc_rfb_reachable_sync(timeout: float = 2.0) -> bool:
+    """127.0.0.1:5900 の x11vnc が RFB バナーを返すか。"""
+    try:
+        with socket.create_connection(("127.0.0.1", VNC_RFB_PORT), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            return sock.recv(12).startswith(b"RFB ")
+    except (OSError, TimeoutError):
+        return False
+
+
 def _vnc_screen_healthy_sync(timeout: float = 2.0) -> bool:
-    """127.0.0.1:6080 で分割ページが HTTP 200 を返すか。"""
+    """分割ページ (6080) が HTTP 200 を返し、実画面側 (5900) も応答するか。
+
+    以前は HTTP 200 だけを見ていたため、websockify は生きていても
+    x11vnc が落ちている (5900 が閉じている) 状態を「起動を確認しました」
+    と誤判定し、noVNC 側では「サーバへの接続に失敗しました」になった。
+    """
     req = urllib.request.Request(
         f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}", method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp.read(1)
-            return resp.status == 200
+            if resp.status != 200:
+                return False
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
+    return _vnc_rfb_reachable_sync(timeout=timeout)
 
 
 @app.get("/api/opencode-desktop/vnc/status")
@@ -5715,7 +5737,10 @@ async def opencode_vnc_screen_status():
     installed = os.path.lexists("/etc/service/x11vnc") and os.path.lexists("/etc/service/novnc")
     active = False
     if installed:
-        active = await svc_is_active("x11vnc") and await svc_is_active("novnc")
+        # runit の "run:" だけでは、x11vnc の起動直後クラッシュと再起動を
+        # 繰り返している状態も起動中になるため、5900 の応答も確認する。
+        active = (await svc_is_active("x11vnc") and await svc_is_active("novnc")
+                  and await asyncio.to_thread(_vnc_rfb_reachable_sync))
     url = None
     if installed:
         base = await _tailscale_https_url(VNC_SERVE_PORT)
@@ -5768,7 +5793,7 @@ async def opencode_vnc_screen_setup():
                     "message": f"分割ページ ({VNC_SCREEN_NAME}) を /usr/share/novnc へ配置できませんでした。"}
         # 4. Tailscale Serve で公開する (テールネットのみ)
         ok, detail = await _ensure_tailscale_serve(VNC_SERVE_PORT, VNC_SERVE_PORT)
-        # 5. 起動確認 (分割ページが返るまで最大25秒待つ)
+        # 5. 起動確認 (分割ページと x11vnc の RFB が返るまで最大25秒待つ)
         healthy = False
         for _ in range(25):
             if await asyncio.to_thread(_vnc_screen_healthy_sync):
@@ -5781,7 +5806,8 @@ async def opencode_vnc_screen_setup():
         if healthy:
             msg += "起動を確認しました。"
         else:
-            msg += "まだ応答が確認できません。数十秒待ってから再度ボタンを押してください。"
+            msg += ("まだ応答が確認できません (x11vnc:5900 / novnc:6080 のいずれか)。"
+                    "数十秒待ってから再度ボタンを押してください。")
         if not ok:
             msg += f" ただし Tailscale Serve の設定に失敗しました: {detail}"
         elif not base:
