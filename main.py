@@ -5416,7 +5416,12 @@ async def opencode_desktop_install():
         if log_r["returncode"] != 0:
             return {"success": False,
                     "message": "runit ログサービス定義 (/etc/sv/opencode/log/run) の作成に失敗しました。"}
-        r = await run_cmd(_sudo("ln -sfn /etc/sv/opencode /etc/service/opencode"), timeout=30)
+        # 実ディレクトリが残っていると ln -sfn が内側へリンクを作ってしまうため先に取り除く
+        r = await run_cmd(
+            _sudo("sh -c " + shlex.quote(
+                "if [ -e /etc/service/opencode ] && [ ! -L /etc/service/opencode ]; "
+                "then rm -rf /etc/service/opencode; fi"))
+            + " && " + _sudo("ln -sfn /etc/sv/opencode /etc/service/opencode"), timeout=30)
         if r["returncode"] != 0:
             return {"success": False, "message": "runit サービスの有効化に失敗しました。"}
         # runsvdir が supervise/ok を作るまで待ってから再起動する (supervise は root 700 のため sudo で確認)
@@ -5649,6 +5654,9 @@ async def _write_vnc_runit_service(name: str, content: str) -> bool:
         f" && {_sudo('mv ' + shlex.quote(tmp_path) + ' ' + shlex.quote(run_path))}"
         f" && printf %s {shlex.quote(log_content)} | {_sudo(f'tee /etc/sv/{name}/log/run')} >/dev/null"
         f" && {_sudo(f'chmod 755 /etc/sv/{name}/log/run')}"
+        # 既存パスがシンボルリンクでない実ディレクトリだと ln -sfn が
+        # その内側へリンクを作ってしまい旧定義が動き続けるため、先に取り除く
+        f" && {_sudo('sh -c ' + shlex.quote(f'if [ -e /etc/service/{name} ] && [ ! -L /etc/service/{name} ]; then rm -rf /etc/service/{name}; fi'))}"
         f" && {_sudo(f'ln -sfn /etc/sv/{name} /etc/service/{name}')}",
         timeout=30,
     )
