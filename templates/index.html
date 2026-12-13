@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.3.2.0</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.3.3.0</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -1041,6 +1041,24 @@
         </div>
       </div>
 
+      <div class="stat-card" style="margin-bottom:1rem;">
+        <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
+          <div style="flex:1;">
+            <div style="display:flex;align-items:center;gap:0.5rem;">
+              <span style="font-weight:600;">起動時のudev-settle待ちを短縮する (VM RTC対策)</span>
+              <span id="udev-settle-badge"><span class="badge badge-other">確認中...</span></span>
+            </div>
+            <div class="muted" style="font-size:0.78rem;">QEMU/KVM のVMではRTCのtick割り込みが届かず、udevルール <code>85-hwclock.rules</code> の <code>hwclock --hctosys</code> が10秒タイムアウトして起動時に <code>udev-settle</code> が止まります。有効にすると <code>/etc/udev/rules.d/85-hwclock.rules</code> を空ファイルで置いてそのルールを無効化し、次回起動から待ち時間をなくします (時刻はカーネルの hctosys と起動時の <code>--systz</code> で設定されるため影響しません)。無効にすれば空ファイルを削除して元に戻ります。</div>
+            <div class="muted" id="udev-settle-detail" style="font-size:0.78rem;"></div>
+          </div>
+        </div>
+        <div id="udev-settle-status" class="status-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
+          <button class="btn btn-secondary" id="btn-udev-settle-disable" onclick="setUdevSettle(false)">無効にする</button>
+          <button class="btn btn-primary" id="btn-udev-settle-enable" onclick="setUdevSettle(true)">有効にする</button>
+        </div>
+      </div>
+
       <h2>セキュリティ</h2>
       <div class="stat-card" style="margin-bottom:1rem;">
         <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
@@ -1122,6 +1140,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=47"></script>
 </body>
 </html>

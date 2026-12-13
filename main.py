@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.2.0")
+app = FastAPI(title="antiX-UI", version="3.3.0")
 
 
 @app.middleware("http")
@@ -6397,6 +6397,113 @@ async def auto_suspend_disable():
     return {"success": True, "message": msg, **state}
 
 
+# --- 8.6.3 起動時の udev-settle 待ちを短縮する (VM RTC対策: 85-hwclock ルール) ---
+# QEMU/KVM では rtc_cmos の tick 割り込みが届かず、udev ルール
+# 85-hwclock.rules の hwclock-set (hwclock --hctosys) が select() の
+# 10秒タイムアウトになる。udev-settle は全件完了まで待つため起動時に
+# 約10秒止まる。対策は /etc/udev/rules.d/85-hwclock.rules を空ファイルで
+# 置き、元のルールを上書きして無効化する (削除すれば元に戻る)。
+# 時刻そのものはカーネルの hctosys と起動時 S15-hwclock の --systz で
+# 設定されるため欠落しない。
+# なお /etc/udev/rules.d は 700 のため、状態確認は sudo 経由で行う。
+UDEV_HWCLOCK_OVERRIDE_FILE = "/etc/udev/rules.d/85-hwclock.rules"
+UDEV_HWCLOCK_BASE_FILE = "/usr/lib/udev/rules.d/85-hwclock.rules"
+
+
+async def _udev_hwclock_override_size() -> int | None:
+    """上書きファイルのサイズを返す (無ければ None)。symlink 先を辿るため /dev/null マスクは 0。"""
+    r = await run_cmd(
+        _sudo(f"stat -c %s -- {shlex.quote(UDEV_HWCLOCK_OVERRIDE_FILE)} 2>/dev/null"),
+        timeout=10,
+    )
+    if r["returncode"] != 0:
+        return None
+    try:
+        return int(r["stdout"].strip())
+    except ValueError:
+        return None
+
+
+async def _udev_hwclock_state() -> dict:
+    """現在の udev-settle 対策の状態を返す (enabled は空ファイルで上書き中の場合)。"""
+    size = await _udev_hwclock_override_size()
+    enabled = size == 0
+    custom = size is not None and size != 0
+    if enabled:
+        detail = (
+            "有効 (空の 85-hwclock ルールで上書き中。hwclock --hctosys を呼ばないため "
+            "udev-settle の10秒待ちが消えます。時刻はカーネルの hctosys と起動時の --systz で設定されます)"
+        )
+    elif custom:
+        detail = (
+            "カスタム設定あり (/etc/udev/rules.d/85-hwclock.rules が空ではないため、"
+            "このカードからは上書き・削除しません)"
+        )
+    else:
+        detail = (
+            "無効 (元の 85-hwclock ルールが有効。VMのRTCでは hwclock --hctosys が "
+            "tick待ちで10秒タイムアウトし、udev-settle が止まる場合があります)"
+        )
+    return {
+        "enabled": enabled,
+        "custom": custom,
+        "base_exists": Path(UDEV_HWCLOCK_BASE_FILE).exists(),
+        "detail": detail,
+    }
+
+
+async def _reload_udev_rules() -> bool:
+    """udev ルールを再読込する (失敗してもファイル変更自体は次回起動時に効く)。"""
+    r = await run_cmd(_sudo("udevadm control --reload-rules"), timeout=10)
+    return r["returncode"] == 0
+
+
+@app.get("/api/system/udev-settle")
+async def udev_settle_status():
+    """起動時の udev-settle 対策の状態を返す。"""
+    return await _udev_hwclock_state()
+
+
+@app.post("/api/system/udev-settle")
+async def udev_settle_set(req: Request):
+    """起動時の udev-settle 対策の有効/無効を切り替える。"""
+    data = await _get_json(req)
+    enable = data.get("enable", True)
+    if isinstance(enable, str):
+        enable = enable.strip().lower() not in ("false", "0", "no", "off", "disable")
+    enable = bool(enable)
+    state = await _udev_hwclock_state()
+    if state["custom"]:
+        return {
+            "success": False,
+            "message": "カスタムルール (/etc/udev/rules.d/85-hwclock.rules) があるため変更しません。手動で確認してください。",
+            **state,
+        }
+    if enable:
+        ok, err = await _write_root_file(UDEV_HWCLOCK_OVERRIDE_FILE, "")
+        if not ok:
+            return {"success": False, "message": f"設定に失敗しました: {err}", **state}
+        reloaded = await _reload_udev_rules()
+        msg = "有効にしました。次回起動から udev-settle の10秒待ちがなくなります" + (
+            " (ルール再読込済み)。" if reloaded else " (ルール再読込は失敗しましたが、次回起動時に適用されます)。"
+        )
+    else:
+        if state["enabled"] is False and await _udev_hwclock_override_size() is None:
+            return {"success": True, "message": "既に無効でした (上書きファイルはありません)。", **state}
+        r = await run_cmd(
+            _sudo(f"rm -f -- {shlex.quote(UDEV_HWCLOCK_OVERRIDE_FILE)}"),
+            timeout=10,
+        )
+        if r["returncode"] != 0:
+            err = (r["stderr"] or r["stdout"]).strip()[:500]
+            return {"success": False, "message": f"上書きファイルの削除に失敗しました: {err}", **state}
+        reloaded = await _reload_udev_rules()
+        msg = "無効にしました。元の 85-hwclock ルールに戻しました。次回起動から10秒待ちが戻ります" + (
+            " (ルール再読込済み)。" if reloaded else " (ルール再読込は失敗しましたが、次回起動時に適用されます)。"
+        )
+    return {"success": True, "message": msg, **await _udev_hwclock_state()}
+
+
 # --- 8.7 セキュリティ設定 (SSH) ---
 # SSH の 22 番ポートは Tailscale のアドレス範囲からのみ許可するか、
 # サービスごと無効化する。
@@ -6512,7 +6619,7 @@ BING_WP_REPO_SCRIPT = str(BASE_DIR / "bing-wallpaper.sh")
 BING_WP_SCRIPT = "/usr/local/bin/bing-wallpaper"
 BING_WP_CRON = "/etc/cron.d/bing-wallpaper"
 BING_WP_CRON_CONTENT = (
-    "# /etc/cron.d/bing-wallpaper -- antiX-UI が管理しています (v.3.2.0)\n"
+    "# /etc/cron.d/bing-wallpaper -- antiX-UI が管理しています (v.3.3.0)\n"
     "# 毎日 07:30 と PC 起動時に Bing の今日の画像を取得し GNOME のデスクトップ壁紙に設定します\n"
     "# (その日の画像を取得済みの場合はスクリプト側でダウンロードをスキップします)\n"
     "SHELL=/bin/bash\n"

@@ -3229,6 +3229,7 @@ async function loadAppsPage() {
   await loadLidSwitch();
   await loadScreenBlank();
   await loadAutoSuspend();
+  await loadUdevSettle();
   await loadBingWallpaper();
   await loadSecuritySettings();
 }
@@ -4425,6 +4426,87 @@ async function disableAutoSuspend() {
     }
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+// --- 設定: 起動時のudev-settle待ちを短縮する (VM RTC対策: 85-hwclock ルール) ---
+async function loadUdevSettle() {
+  const badgeEl = document.getElementById('udev-settle-badge');
+  const detailEl = document.getElementById('udev-settle-detail');
+  const statusEl = document.getElementById('udev-settle-status');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
+  if (detailEl) detailEl.textContent = '';
+  if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
+  try {
+    const resp = await fetch('/api/system/udev-settle');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    renderUdevSettle(data);
+  } catch (e) {
+    badgeEl.innerHTML = '<span class="badge badge-other">不明</span>';
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `状態取得エラー: ${e.message}`;
+    }
+  }
+}
+
+function renderUdevSettle(data) {
+  const badgeEl = document.getElementById('udev-settle-badge');
+  const detailEl = document.getElementById('udev-settle-detail');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = data.custom
+    ? '<span class="badge badge-other">カスタム設定</span>'
+    : data.enabled
+      ? '<span class="badge badge-active">有効</span>'
+      : '<span class="badge badge-other">無効</span>';
+  if (detailEl) detailEl.textContent = data.detail || '';
+}
+
+async function setUdevSettle(enable) {
+  const statusEl = document.getElementById('udev-settle-status');
+  const btnEnable = document.getElementById('btn-udev-settle-enable');
+  const btnDisable = document.getElementById('btn-udev-settle-disable');
+  if (!confirm(enable
+    ? '起動時のudev-settle待ちを短縮しますか？\n/etc/udev/rules.d/85-hwclock.rules を空ファイルで置き、VMのRTCで10秒タイムアウトする hwclock --hctosys を呼ばないようにします (次回起動から適用。時刻設定には影響しません)。'
+    : '起動時のudev-settle待ち短縮を無効にしますか？\n空の 85-hwclock ルールを削除し、元のルールに戻します (次回起動から10秒待ちが戻ります)。')) return;
+  if (btnEnable) btnEnable.disabled = true;
+  if (btnDisable) btnDisable.disabled = true;
+  if (statusEl) {
+    statusEl.className = 'status-msg show info';
+    statusEl.innerHTML = '<span class="spinner"></span> 設定を適用中...';
+  }
+  try {
+    const resp = await fetch('/api/system/udev-settle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enable }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (data.success) {
+      if (statusEl) {
+        statusEl.className = 'status-msg show success';
+        statusEl.textContent = data.message || '設定を適用しました。';
+      }
+      renderUdevSettle(data);
+      showStatus(data.message || '設定を適用しました', 'success');
+    } else {
+      if (statusEl) {
+        statusEl.className = 'status-msg show error';
+        statusEl.textContent = data.message || '設定に失敗しました。';
+      }
+      if (data.detail) renderUdevSettle(data);
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `エラー: ${e.message}`;
+    }
+  } finally {
+    if (btnEnable) btnEnable.disabled = false;
+    if (btnDisable) btnDisable.disabled = false;
   }
 }
 
