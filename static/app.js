@@ -3225,6 +3225,7 @@ async function loadAppsPage() {
   await loadAppsStatus();
   await loadAppsShortcuts();
   await loadVentoyUI();
+  await loadDeepAICode();
   await loadLidSwitch();
   await loadScreenBlank();
   await loadAutoSuspend();
@@ -4009,6 +4010,123 @@ async function showOpenCodePassword() {
                      '秘密情報です。画面から離れる際は「非表示」を押してください。');
   } catch (e) {
     showOpenCodeError(`パスワードの取得に失敗しました: ${e.message}`);
+  }
+}
+
+// --- デスクトップアプリ: DeepAI Code ---
+// OpenCode Desktop とは異なり Web UI / serve を持たない Electron デスクトップアプリ
+// (公式 .deb: deepai-code-desktop、プロプライエタリ) のため、導入はターミナルで
+// 公式 .deb をダウンロードして apt 導入し、起動はバックエンドがプライマリユーザーの
+// デスクトップセッション環境を引き継いでこのPCの画面で開く。Tailscale Serve 公開はなし。
+async function loadDeepAICode() {
+  const badgeEl = document.getElementById('deepai-code-badge');
+  const detailEl = document.getElementById('deepai-code-detail');
+  const openBtn = document.getElementById('btn-deepai-code-open');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
+  if (detailEl) detailEl.textContent = '';
+  try {
+    const resp = await fetch('/api/deepai-code/status');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    renderDeepAICode(data);
+  } catch (e) {
+    badgeEl.innerHTML = '<span class="badge badge-other">不明</span>';
+    if (detailEl) detailEl.textContent = `状態取得エラー: ${e.message}`;
+    if (openBtn) openBtn.disabled = true;
+  }
+}
+
+function renderDeepAICode(data) {
+  const badgeEl = document.getElementById('deepai-code-badge');
+  const detailEl = document.getElementById('deepai-code-detail');
+  const openBtn = document.getElementById('btn-deepai-code-open');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = data.installed
+    ? '<span class="badge badge-active">導入済み</span>'
+    : '<span class="badge badge-other">未導入</span>';
+  if (detailEl) {
+    if (!data.installed) {
+      detailEl.textContent = '「DeepAI Codeをインストール」を押すと、最新の公式 .deb (deepai-code-desktop) をダウンロードして導入します。';
+    } else {
+      const parts = [];
+      if (data.version) parts.push(`deepai-code-desktop ${data.version}`);
+      if (data.path) parts.push(data.path);
+      if (data.running) parts.push('起動中');
+      if (data.desktop_available === false) parts.push('デスクトップセッションがありません (「開く」を押しても起動できません)');
+      detailEl.textContent = parts.join(' / ');
+    }
+  }
+  if (openBtn) openBtn.disabled = !data.installed;
+}
+
+function showDeepAICodeStatus(msg, type) {
+  const statusEl = document.getElementById('deepai-code-status');
+  if (!statusEl) return;
+  statusEl.className = `status-msg show ${type}`;
+  statusEl.textContent = msg;
+}
+
+function buildDeepAICodeInstallScript() {
+  // 最新版は latest-linux.yml から解決し、.deb の SHA512 (base64) を照合してから導入する。
+  return [
+    "#!/bin/bash",
+    "set -u",
+    "VER_FILE=/tmp/deepai-code-latest.yml",
+    "DEB=/tmp/deepai-code.deb",
+    "curl -fsSL https://downloads.deepai.org/deepai-code/releases/latest-linux.yml -o \"$VER_FILE\" || exit 1",
+    "VER=$(awk '/^version:/{print $2; exit}' \"$VER_FILE\" | tr -d '\\r')",
+    "[ -n \"$VER\" ] || { echo '最新バージョンを取得できませんでした'; exit 1; }",
+    "SHA_B64=$(awk '/url:.*\\.deb/{d=1; next} d && /sha512:/{sub(/.*sha512:[[:space:]]*/, \"\"); print; exit}' \"$VER_FILE\")",
+    "echo \"DeepAI Code $VER をダウンロードします...\"",
+    "curl -fL \"https://downloads.deepai.org/deepai-code/releases/DeepAI-Code-${VER}-amd64.deb\" -o \"$DEB\" || exit 1",
+    "if [ -n \"$SHA_B64\" ]; then",
+    "  EXPECTED=$(printf '%s' \"$SHA_B64\" | base64 -d | od -An -tx1 | tr -d ' \\n')",
+    "  ACTUAL=$(sha512sum \"$DEB\" | awk '{print $1}')",
+    "  if [ \"$EXPECTED\" != \"$ACTUAL\" ]; then echo 'SHA512 が一致しません。インストールを中止します。'; exit 1; fi",
+    "  echo 'SHA512 の一致を確認しました'",
+    "else",
+    "  echo 'SHA512 が取得できなかったため未検証で進みます'",
+    "fi",
+    "sudo apt-get install -y \"$DEB\"",
+    "echo 'DeepAI Code のインストールが完了しました'",
+  ].join('\n');
+}
+
+async function installDeepAICode() {
+  if (!confirm('DeepAI Codeをインストールしますか？\n\n'
+      + '公式サイトから最新の .deb パッケージ (deepai-code-desktop) をダウンロードし、SHA512 を検証して apt でインストールします。\n'
+      + '大容量パッケージをダウンロードするため、時間がかかる場合があります。\n'
+      + '処理はターミナルで実行されます。完了したら「アプリ/設定」タブに戻って「開く」を押してください。')) return;
+  showDeepAICodeStatus(
+    'ターミナルでインストールを開始します。進捗はターミナルで確認できます。完了後「アプリ/設定」タブに戻って「開く」を押してください。',
+    'info');
+  // fish 等でも動くよう、スクリプトファイル経由で実行する (アプリ一括導入と同じ方式)。
+  const script = buildDeepAICodeInstallScript() + '\n';
+  const b64 = btoa(unescape(encodeURIComponent(script)));
+  const installCmd = `printf '%s' '${b64}' | base64 -d > /tmp/antixui-deepai-code.sh && bash /tmp/antixui-deepai-code.sh; rm -f /tmp/antixui-deepai-code.sh`;
+  await sendToTerminal(
+    installCmd,
+    'DeepAI Code のインストールをターミナルで実行します。完了まで待ってください。'
+  );
+}
+
+async function openDeepAICode() {
+  const btn = document.getElementById('btn-deepai-code-open');
+  if (btn) btn.disabled = true;
+  showDeepAICodeStatus('DeepAI Code を起動しています...', 'info');
+  try {
+    const resp = await fetch('/api/deepai-code/open', { method: 'POST' });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (!data.success) throw new Error(data.message || '起動に失敗しました');
+    showDeepAICodeStatus(data.message || 'DeepAI Code を起動しました。', 'success');
+    showStatus(data.message || 'DeepAI Code を起動しました', 'success');
+  } catch (e) {
+    showDeepAICodeStatus(`起動に失敗しました: ${e.message}`, 'error');
+    showStatus(`DeepAI Code の起動に失敗しました: ${e.message}`, 'error');
+  } finally {
+    await loadDeepAICode();
   }
 }
 
