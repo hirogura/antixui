@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.5.0")
+app = FastAPI(title="antiX-UI", version="3.6.0")
 
 
 @app.middleware("http")
@@ -6087,11 +6087,156 @@ async def opencode_vnc_screen_setup():
         return {"success": True, "message": msg, "url": url, "healthy": healthy}
 
 
-# --- 8.6 ノートPC 蓋閉じでもスリープしない設定 (antiX: acpid) ---
-# antiX では systemd-logind が無いため、acpi-support の /etc/default/acpi-support
-# で LID_SLEEP を制御する (イベント毎に /etc/acpi/lid.sh が読み直すため再起動不要)。
+# --- 8.6 ノートPCで画面を閉じたときの動作設定 (antiX: acpid) ---
+# antiX では systemd-logind が無いため、acpid の蓋閉じイベント
+# (button/lid) で /etc/acpi/lid.sh が以下の既定動作を行う:
+#   閉じる: screenblank (LOCK_SCREEN=true ならロック+消灯) の後、
+#           LID_SLEEP=true ならサスペンド (失敗時のみ LID_SHUTDOWN で終了)
+#   開く:   消灯解除・画面ロック解除 (xscreensaver)
+# 動作 (何もしない/ロックする/シャットダウンする/メニューを表示する) を
+# 選べるようにするため、イベントファイルの action を antiX-UI 管理の
+# スクリプト (/etc/acpi/lid-action.sh) に切り替え、動作を
+# /etc/default/acpi-support の LID_ACTION で切り替える
+# (イベント毎にスクリプトが読み直すため設定変更自体は再起動不要だが、
+# イベントファイルの切り替え時は acpid への SIGHUP で再読込する)。
+# systemd 環境では logind の HandleLidSwitch を drop-in で切り替える
+# (menu に対応する値は無いため systemd では選択できない)。
 LID_DEFAULT_FILE = "/etc/default/acpi-support"
+LID_EVENT_FILE = "/etc/acpi/events/lidbtn"
+LID_SCRIPT_FILE = "/etc/acpi/lid-action.sh"
+LID_SCRIPT_MARKER = "antixui:lid-action"
+LID_STOCK_ACTION = "/etc/acpi/lid.sh"
+LOGIND_LID_FILE = "/etc/systemd/logind.conf.d/10-antixui-lid-switch.conf"
 _LID_KEYS = ("LID_SLEEP",)
+# UI の選択肢は nothing/lock/shutdown/menu。suspend は旧「無効化」
+# (enable=false) 互換用に API とスクリプトだけが受け付ける。
+_LID_ACTIONS = ("nothing", "lock", "shutdown", "menu", "suspend")
+_LID_LABELS = {
+    "nothing": "何もしない",
+    "lock": "ロックする",
+    "shutdown": "シャットダウンする",
+    "menu": "メニューを表示する",
+    "suspend": "サスペンド",
+}
+
+# ログイン中の X セッションにセッション終了メニューを表示する共通スニペット
+# (電源ボタン/蓋閉じの両方で使う。呼び出し側で shown を初期化済みでなくてもよい)。
+_SHOW_EXIT_MENU_LOOP = """        shown=0
+        if [ -f /usr/share/acpi-support/power-funcs ]; then
+            . /usr/share/acpi-support/power-funcs
+            for x in /tmp/.X11-unix/X*; do
+                [ -S "$x" ] || continue
+                displaynum=${x##*/X}
+                DISPLAY=":$displaynum"
+                export DISPLAY
+                getXuser
+                if [ -z "$XUSER" ] || [ -z "$XAUTHORITY" ]; then
+                    continue
+                fi
+                if su "$XUSER" -s /bin/sh -c "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; /usr/bin/wmctrl -a 'Exit Session' 2>/dev/null || /usr/local/bin/desktop-session-exit >/dev/null 2>&1 || /usr/local/lib/desktop-session/desktop-session-exit.py >/dev/null 2>&1"; then
+                    shown=1
+                    break
+                fi
+            done
+        fi
+"""
+
+_LID_SCRIPT_CONTENT = """#!/bin/sh
+# antixui:lid-action (managed by antiX-UI)
+# ノートPCの蓋を閉じた/開いたときの動作。/etc/default/acpi-support の
+# LID_ACTION (nothing|lock|shutdown|menu|suspend) に従う。
+# 閉じる: nothing=何もしない / lock=画面ロック+消灯 /
+#         shutdown=シャットダウン / menu=セッション終了メニューを表示 /
+#         suspend=ロックしてサスペンド (旧「スリープする」互換)
+# 開く:   消灯解除・画面ロック解除 (従来の lid.sh の開く側処理を再現)
+test -f /usr/share/acpi-support/power-funcs || exit 0
+. /usr/share/acpi-support/power-funcs
+if [ -f /usr/share/acpi-support/policy-funcs ]; then
+    . /usr/share/acpi-support/policy-funcs
+else
+    CheckPolicy() { return 1; }
+    HasDBusLogin1() { return 1; }
+fi
+if [ -f /etc/default/acpi-support ]; then
+    . /etc/default/acpi-support
+fi
+[ -x /etc/acpi/local/lid.sh.pre ] && /etc/acpi/local/lid.sh.pre
+if { CheckPolicy || HasDBusLogin1; }; then
+    exit 0
+fi
+if grep -q closed /proc/acpi/button/lid/*/state 2>/dev/null; then
+    case "$LID_ACTION" in
+        lock)
+            logger -t antixui-lid-action "Lid closed: lock screen"
+            LOCK_SCREEN=true
+            if [ -f /usr/share/acpi-support/screenblank ]; then
+                . /usr/share/acpi-support/screenblank
+            fi
+            ;;
+        shutdown)
+            logger -t antixui-lid-action "Lid closed: shutdown"
+            /sbin/shutdown -h -P now "Lid closed"
+            ;;
+        menu)
+            logger -t antixui-lid-action "Lid closed: show exit menu"
+__SHOW_EXIT_MENU_LOOP__
+            if [ "$shown" != 1 ]; then
+                logger -t antixui-lid-action "No X session found; cannot show the exit menu"
+            fi
+            ;;
+        suspend)
+            logger -t antixui-lid-action "Lid closed: suspend"
+            if [ -f /usr/share/acpi-support/screenblank ]; then
+                . /usr/share/acpi-support/screenblank
+            fi
+            if grep -qw mem /sys/power/state 2>/dev/null; then
+                echo mem > /sys/power/state
+            elif [ "x$LID_SHUTDOWN" = xtrue ]; then
+                shutdown -P now
+            fi
+            ;;
+        *)
+            logger -t antixui-lid-action "Lid closed: nothing"
+            ;;
+    esac
+else
+    d=/tmp/.X11-unix
+    for x in $d/X*; do
+        [ -S "$x" ] || continue
+        displaynum=${x##*/X}
+        getXuser
+        if [ x$XAUTHORITY != x ]; then
+            export DISPLAY=":$displaynum"
+            if [ x$RADEON_LIGHT = xtrue ]; then
+                [ -x /usr/sbin/radeontool ] && radeontool light on
+            fi
+            case "$DISPLAY_DPMS" in
+                xset)
+                    su "$XUSER" -s /bin/sh -c "xset dpms force on"
+                    ;;
+                xrandr)
+                    su "$XUSER" -s /bin/sh -c "xrandr --output $XRANDR_OUTPUT --auto"
+                    ;;
+                vbetool)
+                    /usr/sbin/vbetool dpms on
+                    ;;
+            esac
+            if pidof xscreensaver > /dev/null; then
+                if on_ac_power; then
+                    su "$XUSER" -s /bin/sh -c "xscreensaver-command -unthrottle"
+                fi
+                su "$XUSER" -s /bin/sh -c "xscreensaver-command -deactivate"
+            fi
+        elif [ x$DISPLAY_DPMS_NO_USER = xtrue ]; then
+            if [ x$DISPLAY_DPMS = xvbetool ]; then
+                [ -x /usr/sbin/vbetool ] && /usr/sbin/vbetool dpms on
+            fi
+        fi
+    done
+fi
+[ -x /etc/acpi/local/lid.sh.post ] && /etc/acpi/local/lid.sh.post
+exit 0
+""".replace("__SHOW_EXIT_MENU_LOOP__\n", _SHOW_EXIT_MENU_LOOP)
 
 
 def _parse_lid_value(text: str, key: str) -> str | None:
@@ -6108,75 +6253,318 @@ def _parse_lid_value(text: str, key: str) -> str | None:
     return val
 
 
-def _lid_switch_state() -> dict:
-    """現在の蓋閉じ設定を返す。enabled は LID_SLEEP=false が明示されている場合 True。"""
-    values: dict = {}
-    default_text = ""
-    try:
-        with open(LID_DEFAULT_FILE, encoding="utf-8", errors="replace") as f:
-            default_text = f.read()
-    except OSError:
-        pass
-    v = _parse_lid_value(default_text, "LID_SLEEP")
-    values["LID_SLEEP"] = v or "未設定 (既定: スリープしない)"
-    enabled = v is not None and v.lower() == "false"
-    if enabled:
-        detail = "有効 (antiX/acpid: 蓋を閉じてもスリープしません)"
-    elif v is not None and v.lower() == "true":
-        detail = "無効 (蓋を閉じるとスリープします)"
-    else:
-        detail = "未設定 (antiX 既定では蓋を閉じてもスリープしません。有効化で明示的に設定します)"
-    return {"enabled": enabled, "values": values, "detail": detail}
-
-
-def _lid_switch_content(new_value: str) -> str:
-    """LID_SLEEP 行を置換/追加した /etc/default/acpi-support 本文を返す。"""
-    try:
-        text = Path(LID_DEFAULT_FILE).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        text = ""
+def _acpi_default_content(text: str, key: str, value: str) -> str:
+    """指定キーの行を置換/追加した /etc/default/acpi-support 本文を返す。"""
     lines = text.splitlines()
     out: list[str] = []
     replaced = False
     for line in lines:
         stripped = line.strip()
-        # コメント行 (#LID_SLEEP=...) と有効行の両方を対象に1回だけ置換する
-        if not replaced and re.match(r"^#?\s*LID_SLEEP\s*=", stripped):
-            out.append(f"LID_SLEEP={new_value}")
-            replaced = True
+        if re.match(rf"^#?\s*{re.escape(key)}\s*=", stripped):
+            if not replaced:
+                out.append(f"{key}={value}")
+                replaced = True
+            elif not stripped.startswith("#"):
+                # 重複する有効行は残すと最後の行が勝つため取り除く
+                continue
+            else:
+                out.append(line)
         else:
             out.append(line)
     if not replaced:
-        out.append(f"LID_SLEEP={new_value}")
+        out.append(f"{key}={value}")
     content = "\n".join(out)
     if not content.endswith("\n"):
         content += "\n"
     return content
 
 
+def _lid_config_content(text: str, action: str) -> str:
+    """LID_ACTION と LID_SLEEP を更新した /etc/default/acpi-support 本文を返す。"""
+    content = _acpi_default_content(text, "LID_ACTION", action)
+    # イベントを元に戻した際も新しい動作に矛盾しないよう LID_SLEEP も合わせる
+    # (suspend のときだけ true。それ以外は本体側でサスペンドさせない)。
+    content = _acpi_default_content(
+        content, "LID_SLEEP", "true" if action == "suspend" else "false")
+    return content
+
+
+def _lid_event_target(text: str) -> str | None:
+    """lidbtn イベントファイル本文から action= の値 (1つ目の単語) を返す。"""
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"^action\s*=\s*(\S+)", s)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _lid_event_content(text: str) -> str:
+    """action= 行を antiX-UI 管理スクリプトへ切り替えたイベントファイル本文を返す。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    replaced = False
+    for line in lines:
+        if not replaced and re.match(r"^\s*action\s*=", line):
+            out.append(f"action={LID_SCRIPT_FILE}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append("event=button[ /]lid")
+        out.append(f"action={LID_SCRIPT_FILE}")
+    content = "\n".join(out)
+    if LID_SCRIPT_MARKER not in content:
+        content = f"# lidbtn ({LID_SCRIPT_MARKER}) -- antiX-UI が蓋を閉じたときの動作を管理しています\n{content}"
+    if not content.endswith("\n"):
+        content += "\n"
+    return content
+
+
+def _lid_acpid_state() -> dict:
+    """現在の蓋閉じ動作を返す (antiX/acpid 版)。"""
+    default_text = _read_text_safe(LID_DEFAULT_FILE)
+    lid_sleep = _parse_lid_value(default_text, "LID_SLEEP")
+    lid_action = _parse_lid_value(default_text, "LID_ACTION")
+    lock_screen = _parse_lid_value(default_text, "LOCK_SCREEN")
+    values = {
+        "LID_SLEEP": lid_sleep or "未設定 (既定: スリープしない)",
+        "LOCK_SCREEN": lock_screen or "未設定",
+        "LID_ACTION": lid_action or "未設定 (既定の動作)",
+    }
+    legacy_action = "suspend" if (lid_sleep or "").lower() == "true" else "nothing"
+    if not os.path.isfile(LID_EVENT_FILE):
+        return {
+            "action": None, "configured": False, "custom": True, "values": values,
+            "detail": (f"カスタム設定あり ({LID_EVENT_FILE} が無いため蓋閉じイベントが"
+                       "処理されません。このカードからは変更しません)"),
+        }
+    target = _lid_event_target(_read_text_safe(LID_EVENT_FILE))
+    script_exists = os.path.isfile(LID_SCRIPT_FILE)
+    script_managed = script_exists and LID_SCRIPT_MARKER in _read_text_safe(LID_SCRIPT_FILE)
+    if target == LID_SCRIPT_FILE and not script_managed:
+        return {
+            "action": None, "configured": False, "custom": True, "values": values,
+            "detail": (f"カスタム設定あり (イベント先の {LID_SCRIPT_FILE} が"
+                       "antiX-UI 管理外、または存在しないため変更しません)"),
+        }
+    if target not in (LID_STOCK_ACTION, LID_SCRIPT_FILE):
+        return {
+            "action": None, "configured": False, "custom": True, "values": values,
+            "detail": (f"カスタム設定あり ({LID_EVENT_FILE} の action={target or '未設定'} のため、"
+                       "上書きしません。手動で確認してください)"),
+        }
+    if script_exists and not script_managed:
+        return {
+            "action": None, "configured": False, "custom": True, "values": values,
+            "detail": (f"カスタム設定あり ({LID_SCRIPT_FILE} が antiX-UI 管理外の"
+                       "スクリプトのため、上書きしません)"),
+        }
+    if target != LID_SCRIPT_FILE:
+        if legacy_action == "suspend":
+            detail = "未設定 (蓋を閉じるとロックしてスリープします。動作を選ぶとこのカードの設定に置き換えます)"
+        else:
+            detail = "未設定 (antiX 既定: 蓋を閉じてもスリープしません。動作を選んで明示的に設定できます)"
+        return {"action": legacy_action, "configured": False, "custom": False,
+                "values": values, "detail": detail}
+    action = (lid_action or "").lower()
+    if action not in _LID_ACTIONS:
+        action = legacy_action
+    detail = (
+        f"現在: {_LID_LABELS[action]} (antiX/acpid: {LID_SCRIPT_FILE} が "
+        f"/etc/default/acpi-support の LID_ACTION={action} に従って動作します)"
+    )
+    if action == "menu":
+        detail += " (ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します)"
+    return {"action": action, "configured": True, "custom": False,
+            "values": values, "detail": detail}
+
+
+def _logind_key_value(text: str, key: str) -> str | None:
+    """logind.conf 本文から指定キーの有効値 (最後の非コメント行) を返す。"""
+    val: str | None = None
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";", "[")):
+            continue
+        m = re.match(rf"^{re.escape(key)}\s*=\s*(\S+)", s)
+        if m:
+            val = m.group(1).split("#")[0].split(";")[0].strip() or None
+    return val.lower() if val else None
+
+
+def _logind_effective_value(key: str) -> str | None:
+    """logind.conf 本体 + drop-in 群からキーの有効値を返す (後勝ち)。"""
+    raw = _logind_key_value(_read_text_safe(LOGIND_CONF_FILE), key)
+    for path in sorted(glob.glob(os.path.join(LOGIND_DROPIN_DIR, "*.conf"))):
+        v = _logind_key_value(_read_text_safe(path), key)
+        if v:
+            raw = v
+    return raw
+
+
+def _lid_logind_state() -> dict:
+    """現在の蓋閉じ動作を返す (systemd-logind 版)。"""
+    configured = os.path.isfile(LOGIND_LID_FILE)
+    effective_raw = _logind_effective_value("HandleLidSwitch") or "suspend"
+    action = {"ignore": "nothing", "lock": "lock",
+              "poweroff": "shutdown", "suspend": "suspend"}.get(effective_raw)
+    if action is None:
+        return {
+            "action": None, "configured": configured, "custom": False,
+            "values": {"HandleLidSwitch": effective_raw},
+            "detail": (
+                f"現在: その他 (HandleLidSwitch={effective_raw})。"
+                "動作を設定すると上書きします"
+            ),
+        }
+    if configured:
+        detail = (
+            f"現在: {_LID_LABELS[action]} "
+            f"(systemd-logind: HandleLidSwitch={effective_raw} / {LOGIND_LID_FILE})"
+        )
+    else:
+        detail = "未設定 (systemd-logind 既定: HandleLidSwitch=suspend でスリープします)"
+    return {"action": action, "configured": configured, "custom": False,
+            "values": {"HandleLidSwitch": effective_raw}, "detail": detail}
+
+
+def _lid_switch_state() -> dict:
+    """現在の蓋閉じ動作を返す。
+
+    action は nothing / lock / shutdown / menu / suspend (旧設定・互換用) /
+    None (その他・カスタム)。enabled は旧UI互換で action == "nothing" の場合のみ True。
+    「メニューを表示する」は antiX/acpid 環境専用のため、systemd では
+    menu_supported=False を返し、UI 側で選べないようにする。
+    """
+    if INIT_SYSTEM == "systemd":
+        state = _lid_logind_state()
+    else:
+        state = _lid_acpid_state()
+    return {**state, "enabled": state.get("action") == "nothing",
+            "init_system": INIT_SYSTEM,
+            "menu_supported": INIT_SYSTEM != "systemd"}
+
+
 @app.get("/api/system/lid-switch")
 async def lid_switch_status():
-    """蓋閉じスリープ抑止の状態を返す (antiX/acpid 版)。"""
+    """蓋を閉じたときの動作の状態を返す (antiX/acpid 版)。"""
     return _lid_switch_state()
 
 
 @app.post("/api/system/lid-switch")
 async def lid_switch_set(req: Request):
-    """蓋閉じスリープ抑止の有効/無効を切り替える (antiX/acpid 版)。"""
+    """蓋を閉じたときの動作を nothing / lock / shutdown / menu に切り替える。
+
+    旧形式 {enable: bool} も受け付ける (true=nothing、false=suspend 互換)。
+    """
     data = await _get_json(req)
-    enable = data.get("enable", True)
-    if isinstance(enable, str):
-        enable = enable.strip().lower() not in ("false", "0", "no", "off", "disable")
-    enable = bool(enable)
-    new_value = "false" if enable else "true"
-    content = _lid_switch_content(new_value)
-    ok, err = await _write_root_file(LID_DEFAULT_FILE, content)
+    action = str(data.get("action") or "").strip().lower()
+    if action == "poweroff":
+        action = "shutdown"
+    elif action == "ignore":
+        action = "nothing"
+    if not action and "enable" in data:
+        enable = data.get("enable", True)
+        if isinstance(enable, str):
+            enable = enable.strip().lower() not in ("false", "0", "no", "off", "disable")
+        action = "nothing" if enable else "suspend"
+    if action not in _LID_ACTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="action は nothing / lock / shutdown / menu のいずれかを指定してください",
+        )
+    label = _LID_LABELS[action]
+    if INIT_SYSTEM == "systemd" and action == "menu":
+        return {"success": False,
+                "message": ("「メニューを表示する」は antiX/acpid 環境専用です。"
+                            "systemd-logind には対応する HandleLidSwitch の値がありません"),
+                **_lid_switch_state()}
+    if INIT_SYSTEM == "systemd":
+        handle = {"nothing": "ignore", "lock": "lock",
+                  "shutdown": "poweroff", "suspend": "suspend"}[action]
+        content = (
+            "# Managed by antiX-UI: 蓋を閉じたときの動作\n"
+            "[Login]\n"
+            f"HandleLidSwitch={handle}\n"
+        )
+        r = await _ensure_parent_dir(LOGIND_LID_FILE)
+        if r["returncode"] != 0:
+            err = (r["stderr"] or r["stdout"]).strip()[:500]
+            return {"success": False,
+                    "message": f"設定ディレクトリの作成に失敗しました: {err}",
+                    **_lid_switch_state()}
+        ok, err = await _write_root_file(LOGIND_LID_FILE, content)
+        if not ok:
+            return {"success": False, "message": f"設定に失敗しました: {err}",
+                    **_lid_switch_state()}
+        r = await run_cmd(_sudo("systemctl restart systemd-logind"), timeout=30)
+        msg = f"蓋を閉じたときの動作を「{label}」に設定しました。" + (
+            "systemd-logind へ即時適用しました。"
+            if r["returncode"] == 0
+            else "ただし systemd-logind の再起動に失敗しました。"
+                 "次回起動時 (または logind 再起動時) に適用されます。"
+        )
+        state = _lid_switch_state()
+        if state["action"] is not None and state["action"] != action:
+            msg += (f"なお、優先される別の logind 設定により現在の有効値は"
+                    f"「{_LID_LABELS[state['action']]}」です。")
+        return {"success": True, "message": msg, **state}
+    state = _lid_acpid_state()
+    if state["custom"]:
+        return {"success": False,
+                "message": "既存のカスタム設定があるため変更しません。状態を確認してください。",
+                **_lid_switch_state()}
+    event_text = _read_text_safe(LID_EVENT_FILE)
+    takeover = _lid_event_target(event_text) != LID_SCRIPT_FILE
+    # スクリプト (本体) -> 設定値 -> イベント切り替え の順に置く。
+    r = await _ensure_parent_dir(LID_SCRIPT_FILE)
+    if r["returncode"] != 0:
+        err = (r["stderr"] or r["stdout"]).strip()[:500]
+        return {"success": False,
+                "message": f"設定ディレクトリの作成に失敗しました: {err}",
+                **_lid_switch_state()}
+    ok, err = await _write_root_file(LID_SCRIPT_FILE, _LID_SCRIPT_CONTENT)
     if not ok:
-        return {"success": False, "message": f"設定に失敗しました: {err}"}
-    if enable:
-        msg = "有効にしました。antiX(acpid) で蓋を閉じてもスリープしなくなります。"
+        return {"success": False, "message": f"設定に失敗しました: {err}",
+                **_lid_switch_state()}
+    config_content = _lid_config_content(_read_text_safe(LID_DEFAULT_FILE), action)
+    ok, err = await _write_root_file(LID_DEFAULT_FILE, config_content)
+    if not ok:
+        return {"success": False,
+                "message": (f"スクリプトは配置しましたが設定値の保存に失敗しました: {err}。"
+                            "次回このカードから再設定してください"),
+                **_lid_switch_state()}
+    r = await run_cmd(_sudo(f"chmod 755 {shlex.quote(LID_SCRIPT_FILE)}"), timeout=10)
+    if r["returncode"] != 0:
+        err = (r["stderr"] or "").strip()[:500] or r["stdout"].strip()[:500]
+        return {"success": False,
+                "message": (f"スクリプトは配置しましたが実行権限の設定に失敗しました: {err}。"
+                            "次回このカードから再設定してください"),
+                **_lid_switch_state()}
+    reloaded = True
+    if takeover:
+        ok, err = await _write_root_file(LID_EVENT_FILE, _lid_event_content(event_text))
+        if not ok:
+            return {"success": False,
+                    "message": (f"スクリプトと設定値は保存しましたが、イベントファイルの"
+                                f"切り替えに失敗しました: {err}。次回このカードから再設定してください"),
+                    **_lid_switch_state()}
+        # イベント定義の差し替えを acpid に再読込させる (SIGHUP)
+        r = await run_cmd(_sudo("pkill -HUP -x acpid"), timeout=10)
+        reloaded = r["returncode"] == 0
+    msg = f"蓋を閉じたときの動作を「{label}」に設定しました。"
+    if takeover:
+        msg += ("antiX/acpid: 次回の蓋閉じイベントから反映されます" if reloaded else
+                "ただし acpid への再読込シグナル (SIGHUP) に失敗しました。"
+                "acpid の再起動後 (または次回起動時) に適用されます")
+        msg += " (再起動は不要です)。" if reloaded else "。"
     else:
-        msg = "無効にしました。蓋を閉じると通常通りスリープします。"
+        msg += "(antiX/acpid: 次回の蓋閉じイベントから反映されます。再起動は不要です)"
+    if action == "menu":
+        msg += " ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します。"
     return {"success": True, "message": msg, **_lid_switch_state()}
 
 
@@ -6552,24 +6940,7 @@ case "$POWERBTN_ACTION" in
         ;;
     menu)
         logger -t antixui-powerbtn "Power button pressed: show exit menu"
-        shown=0
-        if [ -f /usr/share/acpi-support/power-funcs ]; then
-            . /usr/share/acpi-support/power-funcs
-            for x in /tmp/.X11-unix/X*; do
-                [ -S "$x" ] || continue
-                displaynum=${x##*/X}
-                DISPLAY=":$displaynum"
-                export DISPLAY
-                getXuser
-                if [ -z "$XUSER" ] || [ -z "$XAUTHORITY" ]; then
-                    continue
-                fi
-                if su "$XUSER" -s /bin/sh -c "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; /usr/bin/wmctrl -a 'Exit Session' 2>/dev/null || /usr/local/bin/desktop-session-exit >/dev/null 2>&1 || /usr/local/lib/desktop-session/desktop-session-exit.py >/dev/null 2>&1"; then
-                    shown=1
-                    break
-                fi
-            done
-        fi
+__SHOW_EXIT_MENU_LOOP__
         if [ "$shown" != 1 ]; then
             logger -t antixui-powerbtn "No X session found; cannot show the exit menu"
         fi
@@ -6579,7 +6950,7 @@ case "$POWERBTN_ACTION" in
         /sbin/shutdown -h -P now "Power button pressed"
         ;;
 esac
-"""
+""".replace("__SHOW_EXIT_MENU_LOOP__\n", _SHOW_EXIT_MENU_LOOP)
 
 
 def _power_button_acpid_state() -> dict:
@@ -6644,26 +7015,9 @@ def _power_button_acpid_state() -> dict:
     }
 
 
-def _logind_handle_power_key(text: str) -> str | None:
-    """logind.conf 本文から HandlePowerKey の有効値 (最後の非コメント行) を返す。"""
-    val: str | None = None
-    for line in (text or "").splitlines():
-        s = line.strip()
-        if not s or s.startswith(("#", ";", "[")):
-            continue
-        m = re.match(r"^HandlePowerKey\s*=\s*(\S+)", s)
-        if m:
-            val = m.group(1).split("#")[0].split(";")[0].strip() or None
-    return val.lower() if val else None
-
-
 def _power_button_logind_state() -> dict:
     """現在の電源ボタン動作を返す (systemd-logind 版)。"""
-    raw = _logind_handle_power_key(_read_text_safe(LOGIND_CONF_FILE))
-    for path in sorted(glob.glob(os.path.join(LOGIND_DROPIN_DIR, "*.conf"))):
-        v = _logind_handle_power_key(_read_text_safe(path))
-        if v:
-            raw = v
+    raw = _logind_effective_value("HandlePowerKey")
     configured = os.path.isfile(LOGIND_POWER_BUTTON_FILE)
     effective_raw = raw or "poweroff"
     action = {"poweroff": "shutdown", "suspend": "suspend"}.get(effective_raw)
@@ -6704,28 +7058,7 @@ def _power_button_state() -> dict:
 
 def _power_button_config_content(text: str, action: str) -> str:
     """POWERBTN_ACTION 行を置換/追加した /etc/default/acpi-support 本文を返す。"""
-    lines = text.splitlines()
-    out: list[str] = []
-    replaced = False
-    for line in lines:
-        stripped = line.strip()
-        if re.match(r"^#?\s*POWERBTN_ACTION\s*=", stripped):
-            if not replaced:
-                out.append(f"POWERBTN_ACTION={action}")
-                replaced = True
-            elif not stripped.startswith("#"):
-                # 重複する有効行は残すと最後の行が勝つため取り除く
-                continue
-            else:
-                out.append(line)
-        else:
-            out.append(line)
-    if not replaced:
-        out.append(f"POWERBTN_ACTION={action}")
-    content = "\n".join(out)
-    if not content.endswith("\n"):
-        content += "\n"
-    return content
+    return _acpi_default_content(text, "POWERBTN_ACTION", action)
 
 
 async def _ensure_parent_dir(path: str) -> dict:

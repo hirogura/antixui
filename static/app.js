@@ -4213,7 +4213,23 @@ function openRemoteVnc() {
 
 // --- Disk Manager ---
 
-// --- 設定: ノートPCで画面を閉じてもスリープしない (antiX/acpid) ---
+// --- 設定: ノートPCで画面を閉じたときの動作を設定する (antiX/acpid: LID_ACTION / systemd: HandleLidSwitch) ---
+let lidCustom = false;
+let lidMenuSupported = true;
+
+function setLidInputsDisabled(disabled) {
+  document.querySelectorAll('input[name="lid-action"]').forEach(el => { el.disabled = disabled; });
+  const btn = document.getElementById('btn-lid-switch-apply');
+  if (btn) btn.disabled = disabled;
+}
+
+function refreshLidInputsDisabled() {
+  setLidInputsDisabled(lidCustom);
+  // 「メニューを表示する」は antiX/acpid 環境専用
+  const menuInput = document.querySelector('input[name="lid-action"][value="menu"]');
+  if (menuInput) menuInput.disabled = lidCustom || !lidMenuSupported;
+}
+
 async function loadLidSwitch() {
   const badgeEl = document.getElementById('lid-switch-badge');
   const detailEl = document.getElementById('lid-switch-detail');
@@ -4222,6 +4238,7 @@ async function loadLidSwitch() {
   badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
   if (detailEl) detailEl.textContent = '';
   if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
+  setLidInputsDisabled(true);
   try {
     const resp = await fetch('/api/system/lid-switch');
     const data = await resp.json().catch(() => ({}));
@@ -4240,21 +4257,50 @@ function renderLidSwitch(data) {
   const badgeEl = document.getElementById('lid-switch-badge');
   const detailEl = document.getElementById('lid-switch-detail');
   if (!badgeEl) return;
-  badgeEl.innerHTML = data.enabled
-    ? '<span class="badge badge-active">有効</span>'
-    : '<span class="badge badge-other">無効</span>';
+  lidCustom = !!data.custom;
+  lidMenuSupported = data.menu_supported !== false;
+  if (data.custom) {
+    badgeEl.innerHTML = '<span class="badge badge-other">カスタム設定</span>';
+  } else if (data.action === 'nothing') {
+    badgeEl.innerHTML = '<span class="badge badge-active">何もしない</span>';
+  } else if (data.action === 'lock') {
+    badgeEl.innerHTML = '<span class="badge badge-active">ロックする</span>';
+  } else if (data.action === 'shutdown') {
+    badgeEl.innerHTML = '<span class="badge badge-active">シャットダウンする</span>';
+  } else if (data.action === 'menu') {
+    badgeEl.innerHTML = '<span class="badge badge-active">メニュー表示</span>';
+  } else if (data.action === 'suspend') {
+    badgeEl.innerHTML = '<span class="badge badge-other">サスペンド (旧設定)</span>';
+  } else {
+    badgeEl.innerHTML = '<span class="badge badge-other">その他</span>';
+  }
   if (detailEl) detailEl.textContent = data.detail || '';
+  document.querySelectorAll('input[name="lid-action"]').forEach(el => {
+    el.checked = el.value === data.action;
+  });
+  refreshLidInputsDisabled();
 }
 
-async function setLidSwitch(enable) {
+async function setLidSwitch() {
   const statusEl = document.getElementById('lid-switch-status');
-  const btnEnable = document.getElementById('btn-lid-switch-enable');
-  const btnDisable = document.getElementById('btn-lid-switch-disable');
-  if (!confirm(enable
-    ? '「ノートPCで画面を閉じてもスリープしない」を有効にしますか？\nantiX/acpid の LID_SLEEP=false を設定します (再起動不要)。'
-    : '「ノートPCで画面を閉じてもスリープしない」を無効にしますか？\n蓋を閉じると通常通りスリープするよう戻します。')) return;
-  if (btnEnable) btnEnable.disabled = true;
-  if (btnDisable) btnDisable.disabled = true;
+  const selectedEl = document.querySelector('input[name="lid-action"]:checked');
+  const action = selectedEl ? selectedEl.value : '';
+  if (!['nothing', 'lock', 'shutdown', 'menu'].includes(action)) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = '蓋を閉じたときの動作を選択してください。';
+    }
+    return;
+  }
+  const labels = { nothing: '何もしない', lock: 'ロックする', shutdown: 'シャットダウンする', menu: 'メニューを表示する' };
+  const confirmTexts = {
+    nothing: '蓋を閉じてもロックもスリープもしません (サーバー運用時などの設定です)。',
+    lock: '蓋を閉じると画面をロックして消灯します (スリープはしません)。',
+    shutdown: '蓋を閉じるとシャットダウンします。間違いなく電源が切れます。',
+    menu: '蓋を閉じるとセッション終了メニューを表示します (ログイン中のセッションがある場合。蓋を開けると確認できます)。',
+  };
+  if (!confirm(`蓋を閉じたときの動作を「${labels[action]}」に設定しますか？\n${confirmTexts[action]}`)) return;
+  setLidInputsDisabled(true);
   if (statusEl) {
     statusEl.className = 'status-msg show info';
     statusEl.innerHTML = '<span class="spinner"></span> 設定を適用中...';
@@ -4263,18 +4309,19 @@ async function setLidSwitch(enable) {
     const resp = await fetch('/api/system/lid-switch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enable }),
+      body: JSON.stringify({ action }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
     if (data.success) {
+      renderLidSwitch(data);
       if (statusEl) {
         statusEl.className = 'status-msg show success';
         statusEl.textContent = data.message || '設定を適用しました。';
       }
-      renderLidSwitch(data);
       showStatus(data.message || '設定を適用しました', 'success');
     } else {
+      if (data.detail) renderLidSwitch(data);
       if (statusEl) {
         statusEl.className = 'status-msg show error';
         statusEl.textContent = data.message || '設定に失敗しました。';
@@ -4285,9 +4332,7 @@ async function setLidSwitch(enable) {
       statusEl.className = 'status-msg show error';
       statusEl.textContent = `エラー: ${e.message}`;
     }
-  } finally {
-    if (btnEnable) btnEnable.disabled = false;
-    if (btnDisable) btnDisable.disabled = false;
+    refreshLidInputsDisabled();
   }
 }
 
