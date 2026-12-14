@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.6.0")
+app = FastAPI(title="antiX-UI", version="3.7.0")
 
 
 @app.middleware("http")
@@ -6093,14 +6093,13 @@ async def opencode_vnc_screen_setup():
 #   閉じる: screenblank (LOCK_SCREEN=true ならロック+消灯) の後、
 #           LID_SLEEP=true ならサスペンド (失敗時のみ LID_SHUTDOWN で終了)
 #   開く:   消灯解除・画面ロック解除 (xscreensaver)
-# 動作 (何もしない/ロックする/シャットダウンする/メニューを表示する) を
+# 動作 (何もしない/ロックする/シャットダウンする/サスペンドする) を
 # 選べるようにするため、イベントファイルの action を antiX-UI 管理の
 # スクリプト (/etc/acpi/lid-action.sh) に切り替え、動作を
 # /etc/default/acpi-support の LID_ACTION で切り替える
 # (イベント毎にスクリプトが読み直すため設定変更自体は再起動不要だが、
 # イベントファイルの切り替え時は acpid への SIGHUP で再読込する)。
-# systemd 環境では logind の HandleLidSwitch を drop-in で切り替える
-# (menu に対応する値は無いため systemd では選択できない)。
+# systemd 環境では logind の HandleLidSwitch を drop-in で切り替える。
 LID_DEFAULT_FILE = "/etc/default/acpi-support"
 LID_EVENT_FILE = "/etc/acpi/events/lidbtn"
 LID_SCRIPT_FILE = "/etc/acpi/lid-action.sh"
@@ -6108,19 +6107,16 @@ LID_SCRIPT_MARKER = "antixui:lid-action"
 LID_STOCK_ACTION = "/etc/acpi/lid.sh"
 LOGIND_LID_FILE = "/etc/systemd/logind.conf.d/10-antixui-lid-switch.conf"
 _LID_KEYS = ("LID_SLEEP",)
-# UI の選択肢は nothing/lock/shutdown/menu。suspend は旧「無効化」
-# (enable=false) 互換用に API とスクリプトだけが受け付ける。
-_LID_ACTIONS = ("nothing", "lock", "shutdown", "menu", "suspend")
+_LID_ACTIONS = ("nothing", "lock", "shutdown", "suspend")
 _LID_LABELS = {
     "nothing": "何もしない",
     "lock": "ロックする",
     "shutdown": "シャットダウンする",
-    "menu": "メニューを表示する",
-    "suspend": "サスペンド",
+    "suspend": "サスペンドする",
 }
 
-# ログイン中の X セッションにセッション終了メニューを表示する共通スニペット
-# (電源ボタン/蓋閉じの両方で使う。呼び出し側で shown を初期化済みでなくてもよい)。
+# ログイン中の X セッションにセッション終了メニューを表示するスニペット
+# (電源ボタンの「メニューを表示する」で使う)。
 _SHOW_EXIT_MENU_LOOP = """        shown=0
         if [ -f /usr/share/acpi-support/power-funcs ]; then
             . /usr/share/acpi-support/power-funcs
@@ -6144,10 +6140,9 @@ _SHOW_EXIT_MENU_LOOP = """        shown=0
 _LID_SCRIPT_CONTENT = """#!/bin/sh
 # antixui:lid-action (managed by antiX-UI)
 # ノートPCの蓋を閉じた/開いたときの動作。/etc/default/acpi-support の
-# LID_ACTION (nothing|lock|shutdown|menu|suspend) に従う。
+# LID_ACTION (nothing|lock|shutdown|suspend) に従う。
 # 閉じる: nothing=何もしない / lock=画面ロック+消灯 /
-#         shutdown=シャットダウン / menu=セッション終了メニューを表示 /
-#         suspend=ロックしてサスペンド (旧「スリープする」互換)
+#         shutdown=シャットダウン / suspend=ロックしてサスペンド
 # 開く:   消灯解除・画面ロック解除 (従来の lid.sh の開く側処理を再現)
 test -f /usr/share/acpi-support/power-funcs || exit 0
 . /usr/share/acpi-support/power-funcs
@@ -6176,13 +6171,6 @@ if grep -q closed /proc/acpi/button/lid/*/state 2>/dev/null; then
         shutdown)
             logger -t antixui-lid-action "Lid closed: shutdown"
             /sbin/shutdown -h -P now "Lid closed"
-            ;;
-        menu)
-            logger -t antixui-lid-action "Lid closed: show exit menu"
-__SHOW_EXIT_MENU_LOOP__
-            if [ "$shown" != 1 ]; then
-                logger -t antixui-lid-action "No X session found; cannot show the exit menu"
-            fi
             ;;
         suspend)
             logger -t antixui-lid-action "Lid closed: suspend"
@@ -6236,7 +6224,7 @@ else
 fi
 [ -x /etc/acpi/local/lid.sh.post ] && /etc/acpi/local/lid.sh.post
 exit 0
-""".replace("__SHOW_EXIT_MENU_LOOP__\n", _SHOW_EXIT_MENU_LOOP)
+"""
 
 
 def _parse_lid_value(text: str, key: str) -> str | None:
@@ -6376,8 +6364,6 @@ def _lid_acpid_state() -> dict:
         f"現在: {_LID_LABELS[action]} (antiX/acpid: {LID_SCRIPT_FILE} が "
         f"/etc/default/acpi-support の LID_ACTION={action} に従って動作します)"
     )
-    if action == "menu":
-        detail += " (ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します)"
     return {"action": action, "configured": True, "custom": False,
             "values": values, "detail": detail}
 
@@ -6434,18 +6420,15 @@ def _lid_logind_state() -> dict:
 def _lid_switch_state() -> dict:
     """現在の蓋閉じ動作を返す。
 
-    action は nothing / lock / shutdown / menu / suspend (旧設定・互換用) /
-    None (その他・カスタム)。enabled は旧UI互換で action == "nothing" の場合のみ True。
-    「メニューを表示する」は antiX/acpid 環境専用のため、systemd では
-    menu_supported=False を返し、UI 側で選べないようにする。
+    action は nothing / lock / shutdown / suspend / None (その他・カスタム)。
+    enabled は旧UI互換で action == "nothing" の場合のみ True。
     """
     if INIT_SYSTEM == "systemd":
         state = _lid_logind_state()
     else:
         state = _lid_acpid_state()
     return {**state, "enabled": state.get("action") == "nothing",
-            "init_system": INIT_SYSTEM,
-            "menu_supported": INIT_SYSTEM != "systemd"}
+            "init_system": INIT_SYSTEM}
 
 
 @app.get("/api/system/lid-switch")
@@ -6456,9 +6439,9 @@ async def lid_switch_status():
 
 @app.post("/api/system/lid-switch")
 async def lid_switch_set(req: Request):
-    """蓋を閉じたときの動作を nothing / lock / shutdown / menu に切り替える。
+    """蓋を閉じたときの動作を nothing / lock / shutdown / suspend に切り替える。
 
-    旧形式 {enable: bool} も受け付ける (true=nothing、false=suspend 互換)。
+    旧形式 {enable: bool} も受け付ける (true=nothing、false=suspend)。
     """
     data = await _get_json(req)
     action = str(data.get("action") or "").strip().lower()
@@ -6474,14 +6457,9 @@ async def lid_switch_set(req: Request):
     if action not in _LID_ACTIONS:
         raise HTTPException(
             status_code=400,
-            detail="action は nothing / lock / shutdown / menu のいずれかを指定してください",
+            detail="action は nothing / lock / shutdown / suspend のいずれかを指定してください",
         )
     label = _LID_LABELS[action]
-    if INIT_SYSTEM == "systemd" and action == "menu":
-        return {"success": False,
-                "message": ("「メニューを表示する」は antiX/acpid 環境専用です。"
-                            "systemd-logind には対応する HandleLidSwitch の値がありません"),
-                **_lid_switch_state()}
     if INIT_SYSTEM == "systemd":
         handle = {"nothing": "ignore", "lock": "lock",
                   "shutdown": "poweroff", "suspend": "suspend"}[action]
@@ -6563,8 +6541,6 @@ async def lid_switch_set(req: Request):
         msg += " (再起動は不要です)。" if reloaded else "。"
     else:
         msg += "(antiX/acpid: 次回の蓋閉じイベントから反映されます。再起動は不要です)"
-    if action == "menu":
-        msg += " ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します。"
     return {"success": True, "message": msg, **_lid_switch_state()}
 
 

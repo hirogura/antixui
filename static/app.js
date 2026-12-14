@@ -4215,7 +4215,6 @@ function openRemoteVnc() {
 
 // --- 設定: ノートPCで画面を閉じたときの動作を設定する (antiX/acpid: LID_ACTION / systemd: HandleLidSwitch) ---
 let lidCustom = false;
-let lidMenuSupported = true;
 
 function setLidInputsDisabled(disabled) {
   document.querySelectorAll('input[name="lid-action"]').forEach(el => { el.disabled = disabled; });
@@ -4225,9 +4224,6 @@ function setLidInputsDisabled(disabled) {
 
 function refreshLidInputsDisabled() {
   setLidInputsDisabled(lidCustom);
-  // 「メニューを表示する」は antiX/acpid 環境専用
-  const menuInput = document.querySelector('input[name="lid-action"][value="menu"]');
-  if (menuInput) menuInput.disabled = lidCustom || !lidMenuSupported;
 }
 
 async function loadLidSwitch() {
@@ -4258,7 +4254,6 @@ function renderLidSwitch(data) {
   const detailEl = document.getElementById('lid-switch-detail');
   if (!badgeEl) return;
   lidCustom = !!data.custom;
-  lidMenuSupported = data.menu_supported !== false;
   if (data.custom) {
     badgeEl.innerHTML = '<span class="badge badge-other">カスタム設定</span>';
   } else if (data.action === 'nothing') {
@@ -4267,10 +4262,8 @@ function renderLidSwitch(data) {
     badgeEl.innerHTML = '<span class="badge badge-active">ロックする</span>';
   } else if (data.action === 'shutdown') {
     badgeEl.innerHTML = '<span class="badge badge-active">シャットダウンする</span>';
-  } else if (data.action === 'menu') {
-    badgeEl.innerHTML = '<span class="badge badge-active">メニュー表示</span>';
   } else if (data.action === 'suspend') {
-    badgeEl.innerHTML = '<span class="badge badge-other">サスペンド (旧設定)</span>';
+    badgeEl.innerHTML = '<span class="badge badge-active">サスペンドする</span>';
   } else {
     badgeEl.innerHTML = '<span class="badge badge-other">その他</span>';
   }
@@ -4285,19 +4278,19 @@ async function setLidSwitch() {
   const statusEl = document.getElementById('lid-switch-status');
   const selectedEl = document.querySelector('input[name="lid-action"]:checked');
   const action = selectedEl ? selectedEl.value : '';
-  if (!['nothing', 'lock', 'shutdown', 'menu'].includes(action)) {
+  if (!['nothing', 'lock', 'shutdown', 'suspend'].includes(action)) {
     if (statusEl) {
       statusEl.className = 'status-msg show error';
       statusEl.textContent = '蓋を閉じたときの動作を選択してください。';
     }
     return;
   }
-  const labels = { nothing: '何もしない', lock: 'ロックする', shutdown: 'シャットダウンする', menu: 'メニューを表示する' };
+  const labels = { nothing: '何もしない', lock: 'ロックする', shutdown: 'シャットダウンする', suspend: 'サスペンドする' };
   const confirmTexts = {
     nothing: '蓋を閉じてもロックもスリープもしません (サーバー運用時などの設定です)。',
     lock: '蓋を閉じると画面をロックして消灯します (スリープはしません)。',
     shutdown: '蓋を閉じるとシャットダウンします。間違いなく電源が切れます。',
-    menu: '蓋を閉じるとセッション終了メニューを表示します (ログイン中のセッションがある場合。蓋を開けると確認できます)。',
+    suspend: '蓋を閉じると画面をロックしてサスペンド (スリープ) します。',
   };
   if (!confirm(`蓋を閉じたときの動作を「${labels[action]}」に設定しますか？\n${confirmTexts[action]}`)) return;
   setLidInputsDisabled(true);

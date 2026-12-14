@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.3.6.0</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.3.7.0</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -996,7 +996,7 @@
               <span style="font-weight:600;">ノートPCで画面を閉じ時の動作を設定する</span>
               <span id="lid-switch-badge"><span class="badge badge-other">確認中...</span></span>
             </div>
-            <div class="muted" style="font-size:0.78rem;">ノートPCの蓋を閉じたときの動作を選択します。「何もしない」ではロックもスリープもしません。「ロックする」では画面をロックして消灯します。「シャットダウンする」では電源が切れます。「メニューを表示する」ではセッション終了メニュー (画面ロックやログアウト、再起動、サスペンド、シャットダウンなどを選べるメニュー) を表示します (antiX/acpid 環境のみ。ログイン中のデスクトップセッションがある場合に表示され、蓋を開けると確認できます)。antiX/acpid では <code>/etc/acpi/lid-action.sh</code> と <code>/etc/default/acpi-support</code> の <code>LID_ACTION</code> に、systemd 環境では logind の <code>HandleLidSwitch</code> に反映します。</div>
+            <div class="muted" style="font-size:0.78rem;">ノートPCの蓋を閉じたときの動作を選択します。「何もしない」ではロックもスリープもしません。「ロックする」では画面をロックして消灯します。「シャットダウンする」では電源が切れます。「サスペンドする」では画面をロックしてスリープします。antiX/acpid では <code>/etc/acpi/lid-action.sh</code> と <code>/etc/default/acpi-support</code> の <code>LID_ACTION</code> に、systemd 環境では logind の <code>HandleLidSwitch</code> に反映します。</div>
             <div class="muted" id="lid-switch-detail" style="font-size:0.78rem;"></div>
             <div style="display:flex;gap:1.2rem;margin-top:0.6rem;flex-wrap:wrap;">
               <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
@@ -1009,7 +1009,7 @@
                 <input type="radio" name="lid-action" value="shutdown"> シャットダウンする
               </label>
               <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
-                <input type="radio" name="lid-action" value="menu"> メニューを表示する
+                <input type="radio" name="lid-action" value="suspend"> サスペンドする
               </label>
             </div>
           </div>
@@ -1181,6 +1181,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=50"></script>
+  <script src="/static/app.js?v=51"></script>
 </body>
 </html>
