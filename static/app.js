@@ -4513,11 +4513,19 @@ async function setUdevSettle(enable) {
 
 // --- 設定: 電源ボタンを押したときの動作を設定する (antiX/acpid: POWERBTN_ACTION / systemd: HandlePowerKey) ---
 let powerButtonCustom = false;
+let powerButtonMenuSupported = true;
 
 function setPowerButtonInputsDisabled(disabled) {
   document.querySelectorAll('input[name="power-button-action"]').forEach(el => { el.disabled = disabled; });
   const btn = document.getElementById('btn-power-button-apply');
   if (btn) btn.disabled = disabled;
+}
+
+function refreshPowerButtonInputsDisabled() {
+  setPowerButtonInputsDisabled(powerButtonCustom);
+  // 「メニューを表示する」は antiX/acpid 環境専用
+  const menuInput = document.querySelector('input[name="power-button-action"][value="menu"]');
+  if (menuInput) menuInput.disabled = powerButtonCustom || !powerButtonMenuSupported;
 }
 
 async function loadPowerButton() {
@@ -4548,12 +4556,15 @@ function renderPowerButton(data) {
   const detailEl = document.getElementById('power-button-detail');
   if (!badgeEl) return;
   powerButtonCustom = !!data.custom;
+  powerButtonMenuSupported = data.menu_supported !== false;
   if (data.custom) {
     badgeEl.innerHTML = '<span class="badge badge-other">カスタム設定</span>';
   } else if (data.action === 'shutdown') {
     badgeEl.innerHTML = '<span class="badge badge-active">シャットダウン</span>';
   } else if (data.action === 'suspend') {
     badgeEl.innerHTML = '<span class="badge badge-active">サスペンド</span>';
+  } else if (data.action === 'menu') {
+    badgeEl.innerHTML = '<span class="badge badge-active">メニュー表示</span>';
   } else {
     badgeEl.innerHTML = '<span class="badge badge-other">その他</span>';
   }
@@ -4561,25 +4572,28 @@ function renderPowerButton(data) {
   document.querySelectorAll('input[name="power-button-action"]').forEach(el => {
     el.checked = el.value === data.action;
   });
-  setPowerButtonInputsDisabled(powerButtonCustom);
+  refreshPowerButtonInputsDisabled();
 }
 
 async function setPowerButtonAction() {
   const statusEl = document.getElementById('power-button-status');
   const selectedEl = document.querySelector('input[name="power-button-action"]:checked');
   const action = selectedEl ? selectedEl.value : '';
-  if (action !== 'shutdown' && action !== 'suspend') {
+  if (action !== 'shutdown' && action !== 'suspend' && action !== 'menu') {
     if (statusEl) {
       statusEl.className = 'status-msg show error';
       statusEl.textContent = '電源ボタンを押したときの動作を選択してください。';
     }
     return;
   }
-  const label = action === 'suspend' ? 'サスペンド' : 'シャットダウン';
-  if (!confirm(`電源ボタンを押したときの動作を「${label}」に設定しますか？\n`
-      + (action === 'suspend'
-        ? '次回、電源ボタンを押すとシャットダウンではなくサスペンド (スリープ) します。'
-        : '次回、電源ボタンを押すとサスペンドではなくシャットダウンします。'))) return;
+  const label = action === 'menu' ? 'メニューを表示する'
+    : action === 'suspend' ? 'サスペンド' : 'シャットダウン';
+  const confirmText = action === 'menu'
+    ? '次回、電源ボタンを押すとセッション終了メニュー (画面ロック/ログアウト等を選べるメニュー) を表示します。ログイン中のデスクトップセッションが無い場合は表示されません。'
+    : action === 'suspend'
+      ? '次回、電源ボタンを押すとシャットダウンではなくサスペンド (スリープ) します。'
+      : '次回、電源ボタンを押すとサスペンドではなくシャットダウンします。';
+  if (!confirm(`電源ボタンを押したときの動作を「${label}」に設定しますか？\n` + confirmText)) return;
   setPowerButtonInputsDisabled(true);
   if (statusEl) {
     statusEl.className = 'status-msg show info';
@@ -4612,7 +4626,7 @@ async function setPowerButtonAction() {
       statusEl.className = 'status-msg show error';
       statusEl.textContent = `エラー: ${e.message}`;
     }
-    setPowerButtonInputsDisabled(powerButtonCustom);
+    refreshPowerButtonInputsDisabled();
   }
 }
 

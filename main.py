@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.4.0")
+app = FastAPI(title="antiX-UI", version="3.5.0")
 
 
 @app.middleware("http")
@@ -6504,14 +6504,17 @@ async def udev_settle_set(req: Request):
     return {"success": True, "message": msg, **await _udev_hwclock_state()}
 
 
-# --- 8.6.4 電源ボタンを押したときの動作 (シャットダウン / サスペンド) ---
+# --- 8.6.4 電源ボタンを押したときの動作 (シャットダウン / サスペンド / メニュー表示) ---
 # antiX (runit) では systemd-logind が無いため、acpid の電源ボタンイベント
 # (button/power) -> /etc/acpi/powerbtn-acpi-support.sh が
 # /etc/acpi/powerbtn.sh (あれば) を呼び、無ければ shutdown する。
 # ここでは antiX-UI 管理の /etc/acpi/powerbtn.sh を置き、動作を
-# /etc/default/acpi-support の POWERBTN_ACTION (shutdown|suspend) で切り替える
+# /etc/default/acpi-support の POWERBTN_ACTION (shutdown|suspend|menu) で切り替える
 # (イベント毎にスクリプトが読み直すため再起動不要)。
-# systemd 環境では logind の HandlePowerKey を drop-in で切り替える。
+# menu はセッション終了メニュー (desktop-session-exit の GUI) を
+# ログイン中の X セッションに表示するもので、antiX/acpid 環境専用。
+# systemd 環境では logind の HandlePowerKey を drop-in で切り替える
+# (menu に対応する値は無いため systemd では選択できない)。
 POWERBTN_SCRIPT_FILE = "/etc/acpi/powerbtn.sh"
 POWERBTN_SCRIPT_MARKER = "antixui:power-button-action"
 POWERBTN_LEGACY_EVENT_FILES = (
@@ -6521,13 +6524,20 @@ POWERBTN_LEGACY_EVENT_FILES = (
 LOGIND_CONF_FILE = "/etc/systemd/logind.conf"
 LOGIND_DROPIN_DIR = "/etc/systemd/logind.conf.d"
 LOGIND_POWER_BUTTON_FILE = "/etc/systemd/logind.conf.d/10-antixui-power-button.conf"
-_POWER_BUTTON_ACTIONS = ("shutdown", "suspend")
-_POWER_BUTTON_LABELS = {"shutdown": "シャットダウン", "suspend": "サスペンド"}
+_POWER_BUTTON_ACTIONS = ("shutdown", "suspend", "menu")
+_POWER_BUTTON_LABELS = {
+    "shutdown": "シャットダウン",
+    "suspend": "サスペンド",
+    "menu": "メニューを表示する",
+}
 
 _POWERBTN_SCRIPT_CONTENT = """#!/bin/sh
 # antixui:power-button-action (managed by antiX-UI)
 # 電源ボタンを押したときの動作。/etc/default/acpi-support の
-# POWERBTN_ACTION (shutdown|suspend) に従う (未設定時は shutdown)。
+# POWERBTN_ACTION (shutdown|suspend|menu) に従う (未設定時は shutdown)。
+# menu の場合はログイン中の X セッションにセッション終了メニュー
+# (desktop-session-exit の GUI: 画面ロック/ログアウト/再起動/サスペンド/
+# シャットダウン等を選択可能) を表示する。GUI が既に開いていれば前面化する。
 if [ -f /etc/default/acpi-support ]; then
     . /etc/default/acpi-support
 fi
@@ -6538,6 +6548,30 @@ case "$POWERBTN_ACTION" in
             echo mem > /sys/power/state
         else
             logger -t antixui-powerbtn "mem suspend not available in /sys/power/state"
+        fi
+        ;;
+    menu)
+        logger -t antixui-powerbtn "Power button pressed: show exit menu"
+        shown=0
+        if [ -f /usr/share/acpi-support/power-funcs ]; then
+            . /usr/share/acpi-support/power-funcs
+            for x in /tmp/.X11-unix/X*; do
+                [ -S "$x" ] || continue
+                displaynum=${x##*/X}
+                DISPLAY=":$displaynum"
+                export DISPLAY
+                getXuser
+                if [ -z "$XUSER" ] || [ -z "$XAUTHORITY" ]; then
+                    continue
+                fi
+                if su "$XUSER" -s /bin/sh -c "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; /usr/bin/wmctrl -a 'Exit Session' 2>/dev/null || /usr/local/bin/desktop-session-exit >/dev/null 2>&1 || /usr/local/lib/desktop-session/desktop-session-exit.py >/dev/null 2>&1"; then
+                    shown=1
+                    break
+                fi
+            done
+        fi
+        if [ "$shown" != 1 ]; then
+            logger -t antixui-powerbtn "No X session found; cannot show the exit menu"
         fi
         ;;
     *)
@@ -6596,14 +6630,17 @@ def _power_button_acpid_state() -> dict:
                 "既定のシャットダウンが使われています)"
             ),
         }
+    detail = (
+        f"現在: {_POWER_BUTTON_LABELS[action]} (antiX/acpid: {POWERBTN_SCRIPT_FILE} が "
+        f"/etc/default/acpi-support の POWERBTN_ACTION={action} に従って動作します)"
+    )
+    if action == "menu":
+        detail += " (ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します)"
     return {
         "action": action,
         "configured": True,
         "custom": False,
-        "detail": (
-            f"現在: {_POWER_BUTTON_LABELS[action]} (antiX/acpid: {POWERBTN_SCRIPT_FILE} が "
-            f"/etc/default/acpi-support の POWERBTN_ACTION={action} に従って動作します)"
-        ),
+        "detail": detail,
     }
 
 
@@ -6651,12 +6688,18 @@ def _power_button_logind_state() -> dict:
 
 
 def _power_button_state() -> dict:
-    """現在の電源ボタン動作を返す。action は shutdown / suspend / None (その他・カスタム)。"""
+    """現在の電源ボタン動作を返す。
+
+    action は shutdown / suspend / menu / None (その他・カスタム)。
+    「メニューを表示する」は antiX/acpid 環境専用のため、systemd では
+    menu_supported=False を返し、UI 側で選べないようにする。
+    """
     if INIT_SYSTEM == "systemd":
         state = _power_button_logind_state()
     else:
         state = _power_button_acpid_state()
-    return {**state, "init_system": INIT_SYSTEM}
+    return {**state, "init_system": INIT_SYSTEM,
+            "menu_supported": INIT_SYSTEM != "systemd"}
 
 
 def _power_button_config_content(text: str, action: str) -> str:
@@ -6701,7 +6744,7 @@ async def power_button_status():
 
 @app.post("/api/system/power-button")
 async def power_button_set(req: Request):
-    """電源ボタンを押したときの動作を shutdown / suspend に切り替える。"""
+    """電源ボタンを押したときの動作を shutdown / suspend / menu に切り替える。"""
     data = await _get_json(req)
     action = str(data.get("action") or "").strip().lower()
     if action == "poweroff":
@@ -6709,9 +6752,14 @@ async def power_button_set(req: Request):
     if action not in _POWER_BUTTON_ACTIONS:
         raise HTTPException(
             status_code=400,
-            detail="action は shutdown / suspend のいずれかを指定してください",
+            detail="action は shutdown / suspend / menu のいずれかを指定してください",
         )
     label = _POWER_BUTTON_LABELS[action]
+    if INIT_SYSTEM == "systemd" and action == "menu":
+        return {"success": False,
+                "message": ("「メニューを表示する」は antiX/acpid 環境専用です。"
+                            "systemd-logind には対応する HandlePowerKey の値がありません"),
+                **_power_button_state()}
     if INIT_SYSTEM == "systemd":
         handle = "poweroff" if action == "shutdown" else "suspend"
         content = (
@@ -6774,6 +6822,8 @@ async def power_button_set(req: Request):
                 **_power_button_state()}
     msg = (f"電源ボタンを押したときの動作を「{label}」に設定しました。"
            "(antiX/acpid: 次回の電源ボタン押下から反映されます。再起動は不要です)")
+    if action == "menu":
+        msg += " ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します。"
     return {"success": True, "message": msg, **_power_button_state()}
 
 
