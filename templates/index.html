@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.3.3.0</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.3.4.0</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -1011,6 +1011,31 @@
         <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
           <div style="flex:1;">
             <div style="display:flex;align-items:center;gap:0.5rem;">
+              <span style="font-weight:600;">電源ボタンを押したときの動作を設定する</span>
+              <span id="power-button-badge"><span class="badge badge-other">確認中...</span></span>
+            </div>
+            <div class="muted" style="font-size:0.78rem;">本体の電源ボタン (<code>button/power</code>) を押したときの動作を選択します。「シャットダウン」では電源が切れ、「サスペンド」ではスリープして電源ボタンの再押下などで復帰します。antiX/acpid では <code>/etc/acpi/powerbtn.sh</code> と <code>/etc/default/acpi-support</code> の <code>POWERBTN_ACTION</code> に、systemd 環境では logind の <code>HandlePowerKey</code> に反映します (再起動は不要です)。</div>
+            <div class="muted" id="power-button-detail" style="font-size:0.78rem;"></div>
+            <div style="display:flex;gap:1.2rem;margin-top:0.6rem;flex-wrap:wrap;">
+              <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
+                <input type="radio" name="power-button-action" value="shutdown"> シャットダウン
+              </label>
+              <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
+                <input type="radio" name="power-button-action" value="suspend"> サスペンド
+              </label>
+            </div>
+          </div>
+        </div>
+        <div id="power-button-status" class="status-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
+          <button class="btn btn-primary" id="btn-power-button-apply" onclick="setPowerButtonAction()">この動作を設定する</button>
+        </div>
+      </div>
+
+      <div class="stat-card" style="margin-bottom:1rem;">
+        <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
+          <div style="flex:1;">
+            <div style="display:flex;align-items:center;gap:0.5rem;">
               <span style="font-weight:600;">画面の自動消灯を無効にする</span>
               <span id="screen-blank-badge"><span class="badge badge-other">確認中...</span></span>
             </div>
@@ -1140,6 +1165,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=47"></script>
+  <script src="/static/app.js?v=48"></script>
 </body>
 </html>

@@ -3227,6 +3227,7 @@ async function loadAppsPage() {
   await loadVentoyUI();
   await loadDeepAICode();
   await loadLidSwitch();
+  await loadPowerButton();
   await loadScreenBlank();
   await loadAutoSuspend();
   await loadUdevSettle();
@@ -4507,6 +4508,111 @@ async function setUdevSettle(enable) {
   } finally {
     if (btnEnable) btnEnable.disabled = false;
     if (btnDisable) btnDisable.disabled = false;
+  }
+}
+
+// --- 設定: 電源ボタンを押したときの動作を設定する (antiX/acpid: POWERBTN_ACTION / systemd: HandlePowerKey) ---
+let powerButtonCustom = false;
+
+function setPowerButtonInputsDisabled(disabled) {
+  document.querySelectorAll('input[name="power-button-action"]').forEach(el => { el.disabled = disabled; });
+  const btn = document.getElementById('btn-power-button-apply');
+  if (btn) btn.disabled = disabled;
+}
+
+async function loadPowerButton() {
+  const badgeEl = document.getElementById('power-button-badge');
+  const detailEl = document.getElementById('power-button-detail');
+  const statusEl = document.getElementById('power-button-status');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
+  if (detailEl) detailEl.textContent = '';
+  if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
+  setPowerButtonInputsDisabled(true);
+  try {
+    const resp = await fetch('/api/system/power-button');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    renderPowerButton(data);
+  } catch (e) {
+    badgeEl.innerHTML = '<span class="badge badge-other">不明</span>';
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `状態取得エラー: ${e.message}`;
+    }
+  }
+}
+
+function renderPowerButton(data) {
+  const badgeEl = document.getElementById('power-button-badge');
+  const detailEl = document.getElementById('power-button-detail');
+  if (!badgeEl) return;
+  powerButtonCustom = !!data.custom;
+  if (data.custom) {
+    badgeEl.innerHTML = '<span class="badge badge-other">カスタム設定</span>';
+  } else if (data.action === 'shutdown') {
+    badgeEl.innerHTML = '<span class="badge badge-active">シャットダウン</span>';
+  } else if (data.action === 'suspend') {
+    badgeEl.innerHTML = '<span class="badge badge-active">サスペンド</span>';
+  } else {
+    badgeEl.innerHTML = '<span class="badge badge-other">その他</span>';
+  }
+  if (detailEl) detailEl.textContent = data.detail || '';
+  document.querySelectorAll('input[name="power-button-action"]').forEach(el => {
+    el.checked = el.value === data.action;
+  });
+  setPowerButtonInputsDisabled(powerButtonCustom);
+}
+
+async function setPowerButtonAction() {
+  const statusEl = document.getElementById('power-button-status');
+  const selectedEl = document.querySelector('input[name="power-button-action"]:checked');
+  const action = selectedEl ? selectedEl.value : '';
+  if (action !== 'shutdown' && action !== 'suspend') {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = '電源ボタンを押したときの動作を選択してください。';
+    }
+    return;
+  }
+  const label = action === 'suspend' ? 'サスペンド' : 'シャットダウン';
+  if (!confirm(`電源ボタンを押したときの動作を「${label}」に設定しますか？\n`
+      + (action === 'suspend'
+        ? '次回、電源ボタンを押すとシャットダウンではなくサスペンド (スリープ) します。'
+        : '次回、電源ボタンを押すとサスペンドではなくシャットダウンします。'))) return;
+  setPowerButtonInputsDisabled(true);
+  if (statusEl) {
+    statusEl.className = 'status-msg show info';
+    statusEl.innerHTML = '<span class="spinner"></span> 設定を適用中...';
+  }
+  try {
+    const resp = await fetch('/api/system/power-button', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (data.success) {
+      renderPowerButton(data);
+      if (statusEl) {
+        statusEl.className = 'status-msg show success';
+        statusEl.textContent = data.message || '設定を適用しました。';
+      }
+      showStatus(data.message || '設定を適用しました', 'success');
+    } else {
+      if (data.detail) renderPowerButton(data);
+      if (statusEl) {
+        statusEl.className = 'status-msg show error';
+        statusEl.textContent = data.message || '設定に失敗しました。';
+      }
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `エラー: ${e.message}`;
+    }
+    setPowerButtonInputsDisabled(powerButtonCustom);
   }
 }
 

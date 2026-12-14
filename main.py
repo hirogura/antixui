@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="3.3.0")
+app = FastAPI(title="antiX-UI", version="3.4.0")
 
 
 @app.middleware("http")
@@ -6502,6 +6502,279 @@ async def udev_settle_set(req: Request):
             " (ルール再読込済み)。" if reloaded else " (ルール再読込は失敗しましたが、次回起動時に適用されます)。"
         )
     return {"success": True, "message": msg, **await _udev_hwclock_state()}
+
+
+# --- 8.6.4 電源ボタンを押したときの動作 (シャットダウン / サスペンド) ---
+# antiX (runit) では systemd-logind が無いため、acpid の電源ボタンイベント
+# (button/power) -> /etc/acpi/powerbtn-acpi-support.sh が
+# /etc/acpi/powerbtn.sh (あれば) を呼び、無ければ shutdown する。
+# ここでは antiX-UI 管理の /etc/acpi/powerbtn.sh を置き、動作を
+# /etc/default/acpi-support の POWERBTN_ACTION (shutdown|suspend) で切り替える
+# (イベント毎にスクリプトが読み直すため再起動不要)。
+# systemd 環境では logind の HandlePowerKey を drop-in で切り替える。
+POWERBTN_SCRIPT_FILE = "/etc/acpi/powerbtn.sh"
+POWERBTN_SCRIPT_MARKER = "antixui:power-button-action"
+POWERBTN_LEGACY_EVENT_FILES = (
+    "/etc/acpi/events/powerbtn",
+    "/etc/acpi/events/powerbtn.dpkg-bak",
+)
+LOGIND_CONF_FILE = "/etc/systemd/logind.conf"
+LOGIND_DROPIN_DIR = "/etc/systemd/logind.conf.d"
+LOGIND_POWER_BUTTON_FILE = "/etc/systemd/logind.conf.d/10-antixui-power-button.conf"
+_POWER_BUTTON_ACTIONS = ("shutdown", "suspend")
+_POWER_BUTTON_LABELS = {"shutdown": "シャットダウン", "suspend": "サスペンド"}
+
+_POWERBTN_SCRIPT_CONTENT = """#!/bin/sh
+# antixui:power-button-action (managed by antiX-UI)
+# 電源ボタンを押したときの動作。/etc/default/acpi-support の
+# POWERBTN_ACTION (shutdown|suspend) に従う (未設定時は shutdown)。
+if [ -f /etc/default/acpi-support ]; then
+    . /etc/default/acpi-support
+fi
+case "$POWERBTN_ACTION" in
+    suspend)
+        logger -t antixui-powerbtn "Power button pressed: suspend"
+        if grep -qw mem /sys/power/state 2>/dev/null; then
+            echo mem > /sys/power/state
+        else
+            logger -t antixui-powerbtn "mem suspend not available in /sys/power/state"
+        fi
+        ;;
+    *)
+        logger -t antixui-powerbtn "Power button pressed: shutdown"
+        /sbin/shutdown -h -P now "Power button pressed"
+        ;;
+esac
+"""
+
+
+def _power_button_acpid_state() -> dict:
+    """現在の電源ボタン動作を返す (antiX/acpid 版)。"""
+    legacy_event = next(
+        (p for p in POWERBTN_LEGACY_EVENT_FILES if os.path.exists(p)), None)
+    if legacy_event:
+        return {
+            "action": None,
+            "configured": False,
+            "custom": True,
+            "detail": (
+                f"カスタム設定あり ({legacy_event} があるため acpid の専用ハンドラが"
+                "優先され、/etc/acpi/powerbtn.sh は呼ばれません。このカードからは変更しません)"
+            ),
+        }
+    script_exists = os.path.isfile(POWERBTN_SCRIPT_FILE)
+    managed = script_exists and POWERBTN_SCRIPT_MARKER in _read_text_safe(POWERBTN_SCRIPT_FILE)
+    if script_exists and not managed:
+        return {
+            "action": None,
+            "configured": False,
+            "custom": True,
+            "detail": (
+                f"カスタム設定あり ({POWERBTN_SCRIPT_FILE} が antiX-UI 管理外の"
+                "スクリプトのため、上書きしません。手動で確認してください)"
+            ),
+        }
+    if not managed:
+        return {
+            "action": "shutdown",
+            "configured": False,
+            "custom": False,
+            "detail": "未設定 (antiX 既定: 電源ボタンを押すとシャットダウンします)",
+        }
+    configured = _parse_lid_value(_read_text_safe(LID_DEFAULT_FILE), "POWERBTN_ACTION")
+    action = (configured or "").lower()
+    if action not in _POWER_BUTTON_ACTIONS:
+        action = "shutdown"
+    if not os.access(POWERBTN_SCRIPT_FILE, os.X_OK):
+        # 実行権限が無いと上流スクリプトが powerbtn.sh を呼ばず shutdown する
+        return {
+            "action": "shutdown",
+            "configured": True,
+            "custom": False,
+            "detail": (
+                f"現在: シャットダウン ({POWERBTN_SCRIPT_FILE} に実行権限が無く、"
+                "既定のシャットダウンが使われています)"
+            ),
+        }
+    return {
+        "action": action,
+        "configured": True,
+        "custom": False,
+        "detail": (
+            f"現在: {_POWER_BUTTON_LABELS[action]} (antiX/acpid: {POWERBTN_SCRIPT_FILE} が "
+            f"/etc/default/acpi-support の POWERBTN_ACTION={action} に従って動作します)"
+        ),
+    }
+
+
+def _logind_handle_power_key(text: str) -> str | None:
+    """logind.conf 本文から HandlePowerKey の有効値 (最後の非コメント行) を返す。"""
+    val: str | None = None
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";", "[")):
+            continue
+        m = re.match(r"^HandlePowerKey\s*=\s*(\S+)", s)
+        if m:
+            val = m.group(1).split("#")[0].split(";")[0].strip() or None
+    return val.lower() if val else None
+
+
+def _power_button_logind_state() -> dict:
+    """現在の電源ボタン動作を返す (systemd-logind 版)。"""
+    raw = _logind_handle_power_key(_read_text_safe(LOGIND_CONF_FILE))
+    for path in sorted(glob.glob(os.path.join(LOGIND_DROPIN_DIR, "*.conf"))):
+        v = _logind_handle_power_key(_read_text_safe(path))
+        if v:
+            raw = v
+    configured = os.path.isfile(LOGIND_POWER_BUTTON_FILE)
+    effective_raw = raw or "poweroff"
+    action = {"poweroff": "shutdown", "suspend": "suspend"}.get(effective_raw)
+    if action is None:
+        return {
+            "action": None,
+            "configured": configured,
+            "custom": False,
+            "detail": (
+                f"現在: その他 (HandlePowerKey={effective_raw})。"
+                "「シャットダウン」「サスペンド」のいずれかを設定すると上書きします"
+            ),
+        }
+    if configured:
+        detail = (
+            f"現在: {_POWER_BUTTON_LABELS[action]} "
+            f"(systemd-logind: HandlePowerKey={effective_raw} / {LOGIND_POWER_BUTTON_FILE})"
+        )
+    else:
+        detail = "未設定 (systemd-logind 既定: HandlePowerKey=poweroff でシャットダウンします)"
+    return {"action": action, "configured": configured, "custom": False, "detail": detail}
+
+
+def _power_button_state() -> dict:
+    """現在の電源ボタン動作を返す。action は shutdown / suspend / None (その他・カスタム)。"""
+    if INIT_SYSTEM == "systemd":
+        state = _power_button_logind_state()
+    else:
+        state = _power_button_acpid_state()
+    return {**state, "init_system": INIT_SYSTEM}
+
+
+def _power_button_config_content(text: str, action: str) -> str:
+    """POWERBTN_ACTION 行を置換/追加した /etc/default/acpi-support 本文を返す。"""
+    lines = text.splitlines()
+    out: list[str] = []
+    replaced = False
+    for line in lines:
+        stripped = line.strip()
+        if re.match(r"^#?\s*POWERBTN_ACTION\s*=", stripped):
+            if not replaced:
+                out.append(f"POWERBTN_ACTION={action}")
+                replaced = True
+            elif not stripped.startswith("#"):
+                # 重複する有効行は残すと最後の行が勝つため取り除く
+                continue
+            else:
+                out.append(line)
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f"POWERBTN_ACTION={action}")
+    content = "\n".join(out)
+    if not content.endswith("\n"):
+        content += "\n"
+    return content
+
+
+async def _ensure_parent_dir(path: str) -> dict:
+    """設定ファイルの親ディレクトリを作成する (無ければ sudo で)。"""
+    parent = os.path.dirname(path)
+    if parent:
+        return await run_cmd(_sudo(f"mkdir -p {shlex.quote(parent)}"), timeout=10)
+    return {"returncode": 0, "stdout": "", "stderr": ""}
+
+
+@app.get("/api/system/power-button")
+async def power_button_status():
+    """電源ボタンを押したときの動作の状態を返す。"""
+    return _power_button_state()
+
+
+@app.post("/api/system/power-button")
+async def power_button_set(req: Request):
+    """電源ボタンを押したときの動作を shutdown / suspend に切り替える。"""
+    data = await _get_json(req)
+    action = str(data.get("action") or "").strip().lower()
+    if action == "poweroff":
+        action = "shutdown"
+    if action not in _POWER_BUTTON_ACTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="action は shutdown / suspend のいずれかを指定してください",
+        )
+    label = _POWER_BUTTON_LABELS[action]
+    if INIT_SYSTEM == "systemd":
+        handle = "poweroff" if action == "shutdown" else "suspend"
+        content = (
+            "# Managed by antiX-UI: 電源ボタンを押したときの動作\n"
+            "[Login]\n"
+            f"HandlePowerKey={handle}\n"
+        )
+        r = await _ensure_parent_dir(LOGIND_POWER_BUTTON_FILE)
+        if r["returncode"] != 0:
+            err = (r["stderr"] or r["stdout"]).strip()[:500]
+            return {"success": False,
+                    "message": f"設定ディレクトリの作成に失敗しました: {err}",
+                    **_power_button_state()}
+        ok, err = await _write_root_file(LOGIND_POWER_BUTTON_FILE, content)
+        if not ok:
+            return {"success": False, "message": f"設定に失敗しました: {err}",
+                    **_power_button_state()}
+        r = await run_cmd(_sudo("systemctl restart systemd-logind"), timeout=30)
+        msg = f"電源ボタンを押したときの動作を「{label}」に設定しました。" + (
+            "systemd-logind へ即時適用しました。"
+            if r["returncode"] == 0
+            else "ただし systemd-logind の再起動に失敗しました。"
+                 "次回起動時 (または logind 再起動時) に適用されます。"
+        )
+        state = _power_button_state()
+        if state["action"] is not None and state["action"] != action:
+            msg += (f"なお、優先される別の logind 設定により現在の有効値は"
+                    f"「{_POWER_BUTTON_LABELS[state['action']]}」です。")
+        return {"success": True, "message": msg, **state}
+    state = _power_button_acpid_state()
+    if state["custom"]:
+        return {"success": False,
+                "message": "既存のカスタム設定があるため変更しません。状態を確認してください。",
+                **_power_button_state()}
+    # スクリプト (本体) -> 設定値 -> 実行権限 の順に置く。途中失敗時は既定の
+    # シャットダウンのままなので、サスペンド設定で電源ボタンを押しても止まらない。
+    r = await _ensure_parent_dir(POWERBTN_SCRIPT_FILE)
+    if r["returncode"] != 0:
+        err = (r["stderr"] or r["stdout"]).strip()[:500]
+        return {"success": False,
+                "message": f"設定ディレクトリの作成に失敗しました: {err}",
+                **_power_button_state()}
+    ok, err = await _write_root_file(POWERBTN_SCRIPT_FILE, _POWERBTN_SCRIPT_CONTENT)
+    if not ok:
+        return {"success": False, "message": f"設定に失敗しました: {err}",
+                **_power_button_state()}
+    config_content = _power_button_config_content(_read_text_safe(LID_DEFAULT_FILE), action)
+    ok, err = await _write_root_file(LID_DEFAULT_FILE, config_content)
+    if not ok:
+        return {"success": False,
+                "message": (f"スクリプトは配置しましたが設定値の保存に失敗しました: {err}。"
+                            "次回このカードから再設定してください"),
+                **_power_button_state()}
+    r = await run_cmd(_sudo(f"chmod 755 {shlex.quote(POWERBTN_SCRIPT_FILE)}"), timeout=10)
+    if r["returncode"] != 0:
+        err = (r["stderr"] or "").strip()[:500] or r["stdout"].strip()[:500]
+        return {"success": False,
+                "message": (f"スクリプトは配置しましたが実行権限の設定に失敗しました: {err}。"
+                            "次回このカードから再設定してください"),
+                **_power_button_state()}
+    msg = (f"電源ボタンを押したときの動作を「{label}」に設定しました。"
+           "(antiX/acpid: 次回の電源ボタン押下から反映されます。再起動は不要です)")
+    return {"success": True, "message": msg, **_power_button_state()}
 
 
 # --- 8.7 セキュリティ設定 (SSH) ---

@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v.3.3.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v.3.4.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
@@ -28,7 +28,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | リモート操作 | noVNC (x11vnc) でこのPCの実画面 (デスクトップ :0) をブラウザタブ内に埋め込み表示・操作可能。セットアップボタンからパッケージ導入・runitサービス登録・Tailscale Serve (HTTPS:6081) 公開まで自動で行います (旧 SelfRDP/IronRDP と xrdp 管理は廃止) |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外設定、cronスケジュール設定。導入もWebから実施可能 |
-| アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化 (起動監視・自動復旧付き)・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動 (応答確認付き)、VNC同時表示 (このPCの実画面を x11vnc/noVNC (Tailscale Serve 6081) で配信し、OpenCode (左) + 画面 (右) の分割ページを開く)、DeepAI Code の導入 (公式 .deb `deepai-code-desktop` をダウンロードし SHA512 を検証して apt 導入し、このPCのデスクトップセッションで起動。画面は実機 / 「リモート操作」タブの noVNC で確認。Web UI を持たないため Tailscale Serve での公開はしない)、ノートPCの蓋閉じスリープ抑止 (acpid)、起動時のudev-settle待ち短縮 (QEMU/KVMのRTC tickタイムアウト対策、85-hwclock.rules を空ファイルで上書きし削除で戻せる)、SSHセキュリティ (Tailnet内限定 / 無効化) |
+| アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/Wi-Fi設定)、Ventoy-UI の導入・起動、OpenCode Desktop の導入 (CLI導入・runitサービス化 (起動監視・自動復旧付き)・Tailscale Serve 3379 公開) と URL 表示・ペアリングリンク発行・パスワード確認・サービス再起動 (応答確認付き)、VNC同時表示 (このPCの実画面を x11vnc/noVNC (Tailscale Serve 6081) で配信し、OpenCode (左) + 画面 (右) の分割ページを開く)、DeepAI Code の導入 (公式 .deb `deepai-code-desktop` をダウンロードし SHA512 を検証して apt 導入し、このPCのデスクトップセッションで起動。画面は実機 / 「リモート操作」タブの noVNC で確認。Web UI を持たないため Tailscale Serve での公開はしない)、ノートPCの蓋閉じスリープ抑止 (acpid)、電源ボタンを押したときの動作設定 (シャットダウン / サスペンド。acpid の場合は `/etc/acpi/powerbtn.sh` + `/etc/default/acpi-support` の `POWERBTN_ACTION`、systemd の場合は logind の `HandlePowerKey`)、起動時のudev-settle待ち短縮 (QEMU/KVMのRTC tickタイムアウト対策、85-hwclock.rules を空ファイルで上書きし削除で戻せる)、SSHセキュリティ (Tailnet内限定 / 無効化) |
 | antiX-UI一括管理 | Tailnet内で稼働中の antiX-UI / ubuntu-UI を自動検出して一覧表示。ピン留めしたサーバーをページ上部に固定表示 |
 | システム操作 | antiX-UIのリフレッシュ・再起動・アップデート (セルフアップデート)、PC本体の再起動・シャットダウン |
 
