@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ventoy-UI - CachyOS (デスクトップ環境なし) 向け Ventoy Web フロントエンド.
+"""Ventoy-UI - antiX Linux 向け Ventoy Web フロントエンド.
 
 - 127.0.0.1:3363にバインド (LAN内には公開せず、Tailscale Serve経由でhttps公開)
 - GUI相当の設定 (GPT/MBR, インストール/アップデート, SecureBoot, 予約領域, ラベル, 非破壊インストール) を Web-UI で操作
@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "v0.5.0"
+VERSION = "v0.7.1"
 PORT = 3363
 BIND = "127.0.0.1"
 BASE_DIR = Path(__file__).resolve().parent
@@ -829,7 +829,7 @@ def sh_quote(s: str) -> str:
 # ========== ISOイメージダウンロード (Ventoyパーティションへの保存) ==========
 # USBメモリ / qcow2・img イメージ内の Ventoyデータパーティション (第1パーティション)
 # を /mnt/ventoy-iso にマウントし、URL指定で ISO を直接保存する。
-# URL入力・検証・進捗・キャンセルの流儀は ubuntu-UI の Limine編集
+# URL入力・検証・進捗・キャンセルの流儀は antiX-UI の Limine編集
 # 「または直接URLを入力」ダウンロードに合わせている。
 ISO_MOUNT_POINT = Path("/mnt/ventoy-iso")
 NBD_MAX = 8  # /dev/nbd0〜nbd7 まで探索
@@ -1351,7 +1351,7 @@ def iso_download_worker(url: str, dest: str, filename: str, total: int, guest=No
 
 
 def iso_start_download(url: str):
-    """ubuntu-UI同様の検証後にバックグラウンドダウンロードを開始する。"""
+    """antiX-UI同様の検証後にバックグラウンドダウンロードを開始する。"""
     if not re.match(r"^https?://", url):
         return {"ok": False, "message": "http:// または https:// で始まるURLを入力してください"}
     if any(ch in url for ch in ('"', "'", "`", "\\", "\n", "\r", "$", ";", "&", "|", "<", ">")):
@@ -1973,16 +1973,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _bundled_source_dir() -> Path:
-    """ubuntu-UI に同梱された Ventoy-UI ソースのディレクトリを返す。"""
+    """antiX-UI に同梱された Ventoy-UI ソースのディレクトリを返す。"""
     try:
         home = pwd.getpwuid(1000).pw_dir
     except KeyError:
         home = str(Path.home())
-    return Path(home) / "workspace" / "ubuntuui" / "ubuntuui-main" / "ventoyui"
+    return Path(home) / "workspace" / "antixui" / "antixui-main" / "ventoyui"
 
 
 def self_update_task():
-    """外部リポジトリに取得せず、ubuntu-UI 同梱のソースから更新する。"""
+    """外部リポジトリに取得せず、antiX-UI 同梱のソースから更新する。"""
     src = _bundled_source_dir()
     if not (src / "app.py").is_file():
         task_log(f"同梱ソースが見つかりません: {src}")
