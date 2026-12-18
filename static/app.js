@@ -75,6 +75,8 @@ function switchTab(tab) {
     loadTimeshiftPage();
   } else if (tab === 'apps') {
     loadAppsPage();
+  } else if (tab === 'ai-browser') {
+    loadAiBrowserPage();
   } else if (tab === 'remotedesktop') {
     loadRemoteDesktopPage();
   } else if (tab === 'selfcode') {
@@ -3225,7 +3227,6 @@ async function loadAppsPage() {
   await loadAppsStatus();
   await loadAppsShortcuts();
   await loadVentoyUI();
-  await loadDeepAICode();
   await loadLidSwitch();
   await loadPowerButton();
   await loadScreenBlank();
@@ -3233,6 +3234,11 @@ async function loadAppsPage() {
   await loadUdevSettle();
   await loadBingWallpaper();
   await loadSecuritySettings();
+}
+
+// --- AIブラウザページ (OpenCode Desktop / DeepAI Code) ---
+async function loadAiBrowserPage() {
+  await loadDeepAICode();
 }
 
 // --- 設定: セキュリティ (SSH) ---
@@ -4099,9 +4105,9 @@ async function installDeepAICode() {
   if (!confirm('DeepAI Codeをインストールしますか？\n\n'
       + '公式サイトから最新の .deb パッケージ (deepai-code-desktop) をダウンロードし、SHA512 を検証して apt でインストールします。\n'
       + '大容量パッケージをダウンロードするため、時間がかかる場合があります。\n'
-      + '処理はターミナルで実行されます。完了したら「アプリ/設定」タブに戻って「開く」を押してください。')) return;
+      + '処理はターミナルで実行されます。完了したら「AIブラウザ」タブに戻って「開く」を押してください。')) return;
   showDeepAICodeStatus(
-    'ターミナルでインストールを開始します。進捗はターミナルで確認できます。完了後「アプリ/設定」タブに戻って「開く」を押してください。',
+    'ターミナルでインストールを開始します。進捗はターミナルで確認できます。完了後「AIブラウザ」タブに戻って「開く」を押してください。',
     'info');
   // fish 等でも動くよう、スクリプトファイル経由で実行する (アプリ一括導入と同じ方式)。
   const script = buildDeepAICodeInstallScript() + '\n';
