@@ -23,8 +23,10 @@
 <div id="bar">
   <span><b>OpenCode</b>（左）＋ <b>このPCの画面</b>（右）</span>
   <span class="spacer"></span>
+  <button id="btn-disconnect" type="button">切断</button>
   <button id="btn-reload" type="button">両方再読み込み</button>
   <button id="btn-swap" type="button">左右入替</button>
+  <button id="btn-zenkaku" type="button" title="IMEのオン/オフ (半角/全角キー)">半角/全角</button>
   <button id="btn-vnc-full" type="button">VNC全画面</button>
 </div>
 <div id="wrap">
@@ -71,14 +73,42 @@
     paneL.style.flex = "0 0 " + basis + "%";
     paneR.style.flex = "1 1 auto";
   }
-  function load() {
-    left.src = ocUrl();
+  var vncDisconnected = false;
+  function loadRight() {
     right.src = vncUrl() + (vncUrl().includes("?") ? "&" : "?") + "r=" + Date.now();
+  }
+  function load() {
+    vncDisconnected = false;
+    document.getElementById("btn-disconnect").textContent = "切断";
+    left.src = ocUrl();
+    loadRight();
   }
   applyBasis();
   load();
 
   document.getElementById("btn-reload").addEventListener("click", load);
+  // 右ペイン (noVNC) だけ切断/再接続する。
+  document.getElementById("btn-disconnect").addEventListener("click", function () {
+    if (vncDisconnected) {
+      vncDisconnected = false;
+      this.textContent = "切断";
+      loadRight();
+    } else {
+      vncDisconnected = true;
+      right.src = "about:blank";
+      this.textContent = "再接続";
+    }
+  });
+  // 半角/全角キー (XK_Zenkaku_Hankaku = 0xff2a) を右ペインの noVNC へ送信して IME を切り替える。
+  // 受け側はセットアップ時に /usr/share/novnc/app/ui.js へ組み込む (main.py)。
+  document.getElementById("btn-zenkaku").addEventListener("click", function () {
+    if (right && right.contentWindow) {
+      var target = location.origin;
+      try { target = new URL(right.src, location.href).origin; } catch (e) {}
+      right.contentWindow.postMessage(
+        { type: "ubuntu-novnc-send-key", keysym: 0xff2a, code: "" }, target);
+    }
+  });
   document.getElementById("btn-swap").addEventListener("click", function () {
     swapped = !swapped;
     paneL.parentNode.insertBefore(paneL, paneR);

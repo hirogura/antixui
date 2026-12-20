@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="6.7.2")
+app = FastAPI(title="antiX-UI", version="6.7.3")
 
 
 @app.middleware("http")
@@ -5860,6 +5860,50 @@ async def _ensure_tailscale_serve(port: int, target_port: int) -> tuple[bool, st
     return False, detail
 
 
+async def _ensure_novnc_sendkey_receiver() -> bool:
+    """noVNC (/usr/share/novnc/app/ui.js) へキー送信の受け側を組み込む (冪等)。
+
+    分割ページの「半角/全角」ボタンは postMessage で keysym を渡すため、
+    受け側が無いと効かない。novnc パッケージ更新で消えるのでセットアップの
+    たびに確認して、無ければアンカー行の直後に挿入する。
+    """
+    ui_js = Path("/usr/share/novnc/app/ui.js")
+    try:
+        content = ui_js.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    if "ubuntu-novnc-send-key" in content:
+        return True
+    anchor = "        window.addEventListener('resize', UI.updateControlbarHandle);\n"
+    if anchor not in content:
+        return False
+    receiver = anchor + """
+        // 埋め込みページ (親画面) からのキー送信要求を受ける (antiX-UI 追加)。
+        // 親画面の「半角/全角」ボタン等から postMessage で keysym を渡してもらい、
+        // UI.sendKey でそのまま送信する。同一オリジンからのみ受け付ける。
+        window.addEventListener('message', (e) => {
+            if (e.origin !== window.location.origin) return;
+            if (!e.data || e.data.type !== 'ubuntu-novnc-send-key') return;
+            if (typeof UI.rfb === 'undefined' || !UI.rfb) return;
+            if (typeof e.data.keysym !== 'number') return;
+            UI.sendKey(e.data.keysym, e.data.code || '', e.data.down);
+        });
+"""
+    content = content.replace(anchor, receiver, 1)
+    dest = str(ui_js)
+    tmp_path = dest + ".antixui-tmp"
+    r = await run_cmd(
+        f"printf %s {shlex.quote(content)} | {_sudo('tee ' + shlex.quote(tmp_path))} >/dev/null"
+        f" && {_sudo('chmod 644 ' + shlex.quote(tmp_path))}"
+        f" && {_sudo('mv ' + shlex.quote(tmp_path) + ' ' + shlex.quote(dest))}",
+        timeout=30,
+    )
+    if r["returncode"] != 0:
+        await run_cmd(_sudo(f"rm -f {shlex.quote(tmp_path)}"), timeout=10)
+        return False
+    return True
+
+
 async def _install_vnc_screen_html() -> bool:
     """同梱の分割ページ (static/vnc-screen.html) を noVNC の Web ルートへ配置する。"""
     src = BASE_DIR / "static" / "vnc-screen.html"
@@ -6059,6 +6103,8 @@ async def opencode_vnc_screen_setup():
             await run_cmd(f"{_sudo('env SVDIR=' + RUNIT_SERVICE_DIR + ' sv')} restart {svc}",
                           timeout=60)
         # 3. 分割ページを noVNC の Web ルートへ配置する
+        #    (「半角/全角」ボタン用のキー送信受け側も ui.js へ組み込む)
+        await _ensure_novnc_sendkey_receiver()
         if not await _install_vnc_screen_html():
             return {"success": False,
                     "message": f"分割ページ ({VNC_SCREEN_NAME}) を /usr/share/novnc へ配置できませんでした。"}
