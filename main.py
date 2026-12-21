@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="6.8.2")
+app = FastAPI(title="antiX-UI", version="6.8.3")
 
 
 @app.middleware("http")
@@ -5867,33 +5867,50 @@ async def _ensure_tailscale_serve(port: int, target_port: int) -> tuple[bool, st
 async def _ensure_novnc_sendkey_receiver() -> bool:
     """noVNC (/usr/share/novnc/app/ui.js) へキー送信の受け側を組み込む (冪等)。
 
-    分割ページの「半角/全角」ボタンは postMessage で keysym を渡すため、
-    受け側が無いと効かない。novnc パッケージ更新で消えるのでセットアップの
-    たびに確認して、無ければアンカー行の直後に挿入する。
+    分割ページと「リモート操作」ページの「半角/全角」ボタンは postMessage で
+    keysym を渡すため、受け側が無いと効かない。novnc パッケージ更新で消えるので
+    セットアップのたびに確認して、無ければアンカー行の直後に挿入する。
+
+    受け付ける送信元は「同一オリジン」か「同一ホストの親フレーム」に限る。
+    分割ページは :6081 同一オリジンで開かれるが、「リモート操作」ページの
+    iframe は :6081 の別オリジン (親は antiX-UI 自身のポート) で読み込まれる
+    ため、同一オリジンだけでは親画面からの送信を弾いてしまう。旧受け側
+    (同一オリジンのみの判定) が既に入っている場合は、新しい判定に置換する。
     """
     ui_js = Path("/usr/share/novnc/app/ui.js")
     try:
         content = ui_js.read_text(encoding="utf-8")
     except OSError:
         return False
+    old_check = "            if (e.origin !== window.location.origin) return;\n"
+    new_check = """            let sameHostParent = false;
+            try {
+                sameHostParent = e.source === window.parent
+                    && new URL(e.origin).hostname === window.location.hostname;
+            } catch (err) {}
+            if (e.origin !== window.location.origin && !sameHostParent) return;
+"""
     if "ubuntu-novnc-send-key" in content:
-        return True
-    anchor = "        window.addEventListener('resize', UI.updateControlbarHandle);\n"
-    if anchor not in content:
-        return False
-    receiver = anchor + """
+        if old_check not in content:
+            return True
+        content = content.replace(old_check, new_check, 1)
+    else:
+        anchor = "        window.addEventListener('resize', UI.updateControlbarHandle);\n"
+        if anchor not in content:
+            return False
+        receiver = anchor + """
         // 埋め込みページ (親画面) からのキー送信要求を受ける (antiX-UI 追加)。
         // 親画面の「半角/全角」ボタン等から postMessage で keysym を渡してもらい、
-        // UI.sendKey でそのまま送信する。同一オリジンからのみ受け付ける。
+        // UI.sendKey でそのまま送信する。受け付けるのは同一オリジンか、同一
+        // ホストの親フレーム (別ポートで埋め込む「リモート操作」ページ) からのみ。
         window.addEventListener('message', (e) => {
-            if (e.origin !== window.location.origin) return;
-            if (!e.data || e.data.type !== 'ubuntu-novnc-send-key') return;
+""" + new_check + """            if (!e.data || e.data.type !== 'ubuntu-novnc-send-key') return;
             if (typeof UI.rfb === 'undefined' || !UI.rfb) return;
             if (typeof e.data.keysym !== 'number') return;
             UI.sendKey(e.data.keysym, e.data.code || '', e.data.down);
         });
 """
-    content = content.replace(anchor, receiver, 1)
+        content = content.replace(anchor, receiver, 1)
     dest = str(ui_js)
     tmp_path = dest + ".antixui-tmp"
     r = await run_cmd(

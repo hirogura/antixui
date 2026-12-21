@@ -4166,6 +4166,8 @@ function showRemoteVncFrame() {
   wrap.style.display = '';
   const url = remoteVncUrl();
   if (frame.getAttribute('src') !== url) frame.setAttribute('src', url);
+  const zenkakuBtn = document.getElementById('btn-remote-vnc-zenkaku');
+  if (zenkakuBtn) zenkakuBtn.disabled = false;
 }
 
 async function loadRemoteDesktopPage() {
@@ -4187,7 +4189,12 @@ async function loadRemoteDesktopPage() {
         ? '導入済みです。下の画面を直接操作するか、「画面を開く」で別タブ表示にしてください。'
         : 'まだ導入されていません。「セットアップする」を押してください (初回は数分かかる場合があります)。';
     }
-    if (data.installed) showRemoteVncFrame();
+    if (data.installed) {
+      showRemoteVncFrame();
+    } else {
+      const zenkakuBtn = document.getElementById('btn-remote-vnc-zenkaku');
+      if (zenkakuBtn) zenkakuBtn.disabled = true;
+    }
   } catch (e) {
     if (badge) badge.innerHTML = '<span class="badge badge-other">確認エラー</span>';
     if (detail) detail.textContent = `状態を確認できませんでした: ${e.message}`;
@@ -4215,6 +4222,20 @@ async function setupRemoteVnc() {
 
 function openRemoteVnc() {
   window.open(remoteVncUrl(), '_blank');
+}
+
+// 「半角/全角」ボタン: noVNC (iframe) へ postMessage で XK_Zenkaku_Hankaku
+// (0xff2a) の keysym を渡し、受け側 (/usr/share/novnc/app/ui.js へセットアップ時に
+// 組み込む _ensure_novnc_sendkey_receiver) が UI.sendKey で送信する (down 省略 = 押して離す)。
+// iframe は :6081 の別オリジンで読み込まれるため、宛先オリジンは iframe の src から導く
+// (分割ページ static/vnc-screen.html と同じ方式)。
+function sendRemoteVncZenkakuHankaku() {
+  const frame = document.getElementById('remote-vnc-frame');
+  if (!frame || !frame.contentWindow) return;
+  let target = location.origin;
+  try { target = new URL(frame.getAttribute('src') || remoteVncUrl(), location.href).origin; } catch (e) {}
+  frame.contentWindow.postMessage(
+    { type: 'ubuntu-novnc-send-key', keysym: 0xff2a, code: '' }, target);
 }
 
 
