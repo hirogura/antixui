@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="6.8.1")
+app = FastAPI(title="antiX-UI", version="6.8.2")
 
 
 @app.middleware("http")
@@ -6192,7 +6192,8 @@ _LID_SCRIPT_CONTENT = """#!/bin/sh
 # ノートPCの蓋を閉じた/開いたときの動作。/etc/default/acpi-support の
 # LID_ACTION (nothing|lock|shutdown|suspend) に従う。
 # 閉じる: nothing=何もしない / lock=画面ロック+消灯 /
-#         shutdown=シャットダウン / suspend=ロックしてサスペンド
+#         shutdown=シャットダウン /
+#         suspend=サスペンド (LOCK_SCREEN=true のときだけロック)
 # 開く:   消灯解除・画面ロック解除 (従来の lid.sh の開く側処理を再現)
 test -f /usr/share/acpi-support/power-funcs || exit 0
 . /usr/share/acpi-support/power-funcs
@@ -6402,7 +6403,7 @@ def _lid_acpid_state() -> dict:
         }
     if target != LID_SCRIPT_FILE:
         if legacy_action == "suspend":
-            detail = "未設定 (蓋を閉じるとロックしてスリープします。動作を選ぶとこのカードの設定に置き換えます)"
+            detail = "未設定 (蓋を閉じるとスリープします。動作を選ぶとこのカードの設定に置き換えます)"
         else:
             detail = "未設定 (antiX 既定: 蓋を閉じてもスリープしません。動作を選んで明示的に設定できます)"
         return {"action": legacy_action, "configured": False, "custom": False,
@@ -7184,6 +7185,115 @@ async def power_button_set(req: Request):
     if action == "menu":
         msg += " ログイン中のデスクトップセッションがある場合にセッション終了メニューを表示します。"
     return {"success": True, "message": msg, **_power_button_state()}
+
+
+# --- 8.6.5 サスペンドからの復帰時にロックしない (antiX/acpid: LOCK_SCREEN) ---
+# 蓋を閉じてサスペンドするとき、antiX-UI 管理の lid-action.sh の suspend
+# 動作は /usr/share/acpi-support/screenblank を呼ぶ。screenblank は
+# /etc/default/acpi-support の LOCK_SCREEN=true のときだけ xscreensaver等を
+# ロックしてから消灯するため、LOCK_SCREEN=false にすれば復帰時にロック
+# されない。蓋を閉じたときにサスペンドするかどうか (LID_SLEEP / LID_ACTION)
+# は上記の蓋閉じ動作カードが管理しているので、ここでは LOCK_SCREEN のみを
+# 切り替え、LID_SLEEP には触れない (別環境で LID_SLEEP=true と併せて設定
+# していたのは、蓋閉じ動作を設定するUIが無い環境での手順に相当する)。
+# なお「ロックする」動作では管理スクリプトが LOCK_SCREEN=true を強制する
+# ため、この設定はサスペンド動作にのみ効く。systemd 環境では acpi-support
+# の LOCK_SCREEN が使われないため非対応とする。
+def _suspend_no_lock_state() -> dict:
+    """サスペンド復帰時のロック設定の状態を返す (enabled はロックしない場合)。"""
+    supported = INIT_SYSTEM != "systemd"
+    if not supported:
+        return {
+            "enabled": False,
+            "supported": False,
+            "lock_screen": _parse_lid_value(
+                _read_text_safe(LID_DEFAULT_FILE), "LOCK_SCREEN"),
+            "detail": (
+                "systemd 環境ではこの設定は使えません (antiX/acpid 専用)。"
+                "/etc/default/acpi-support の LOCK_SCREEN は systemd-logind の"
+                "サスペンドには使われません"
+            ),
+            "init_system": INIT_SYSTEM,
+        }
+    lock_screen = _parse_lid_value(_read_text_safe(LID_DEFAULT_FILE), "LOCK_SCREEN")
+    raw = (lock_screen or "").lower()
+    # screenblank は LOCK_SCREEN=true のときだけロックするため、それ以外
+    # (false / 未設定) は「ロックしない」として扱う。
+    enabled = raw != "true"
+    if raw == "false":
+        detail = (
+            "有効 (LOCK_SCREEN=false。サスペンド前に画面をロックしません)。"
+        )
+    elif raw == "true":
+        detail = (
+            "無効 (LOCK_SCREEN=true。サスペンド前に画面をロックします)。"
+        )
+    else:
+        detail = (
+            f"未設定 (LOCK_SCREEN={lock_screen or '未設定'} のため画面をロックしません)。"
+        )
+    lid_action = _lid_switch_state().get("action")
+    if lid_action == "suspend":
+        detail += " 現在の蓋閉じ動作は「サスペンドする」です。"
+    elif lid_action == "lock":
+        detail += " ただし現在の蓋閉じ動作は「ロックする」ため、蓋を閉じたときのロックはこの設定では無効にできません。"
+    elif lid_action in ("nothing", "shutdown"):
+        detail += (
+            f" ただし現在の蓋閉じ動作は「{_LID_LABELS[lid_action]}」のため、"
+            "蓋を閉じてもサスペンドしません (この設定はサスペンドボタン等のサスペンドに効きます)。"
+        )
+    return {
+        "enabled": enabled,
+        "supported": True,
+        "lock_screen": lock_screen,
+        "detail": detail,
+        "init_system": INIT_SYSTEM,
+    }
+
+
+@app.get("/api/system/suspend-no-lock")
+async def suspend_no_lock_status():
+    """サスペンドからの復帰時にロックしない設定の状態を返す。"""
+    return _suspend_no_lock_state()
+
+
+@app.post("/api/system/suspend-no-lock")
+async def suspend_no_lock_set(req: Request):
+    """サスペンド復帰時のロックを切り替える (enable=true でロックしない)。
+
+    /etc/default/acpi-support の LOCK_SCREEN を false/true にする。
+    蓋を閉じたときのサスペンド自体 (LID_SLEEP / LID_ACTION) は変更しない。
+    """
+    data = await _get_json(req)
+    enable = data.get("enable", True)
+    if isinstance(enable, str):
+        enable = enable.strip().lower() not in ("false", "0", "no", "off", "disable")
+    enable = bool(enable)
+    state = _suspend_no_lock_state()
+    if not state["supported"]:
+        return {
+            "success": False,
+            "message": (
+                "この設定は antiX/acpid 環境専用です。systemd 環境では "
+                "/etc/default/acpi-support の LOCK_SCREEN は使われません。"
+            ),
+            **state,
+        }
+    content = _acpi_default_content(
+        _read_text_safe(LID_DEFAULT_FILE), "LOCK_SCREEN",
+        "false" if enable else "true")
+    ok, err = await _write_root_file(LID_DEFAULT_FILE, content)
+    if not ok:
+        return {"success": False,
+                "message": f"設定に失敗しました: {err}", **state}
+    msg = (
+        "サスペンドからの復帰時にロックしないように設定しました"
+        "(LOCK_SCREEN=false。次回のサスペンドから反映されます)。"
+        if enable else
+        "サスペンド前に画面をロックするように戻しました"
+        "(LOCK_SCREEN=true。次回のサスペンドから反映されます)。"
+    )
+    return {"success": True, "message": msg, **_suspend_no_lock_state()}
 
 
 # --- 8.7 セキュリティ設定 (SSH) ---

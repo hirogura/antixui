@@ -3228,6 +3228,7 @@ async function loadAppsPage() {
   await loadAppsShortcuts();
   await loadVentoyUI();
   await loadLidSwitch();
+  await loadSuspendNoLock();
   await loadPowerButton();
   await loadScreenBlank();
   await loadAutoSuspend();
@@ -4296,7 +4297,7 @@ async function setLidSwitch() {
     nothing: '蓋を閉じてもロックもスリープもしません (サーバー運用時などの設定です)。',
     lock: '蓋を閉じると画面をロックして消灯します (スリープはしません)。',
     shutdown: '蓋を閉じるとシャットダウンします。間違いなく電源が切れます。',
-    suspend: '蓋を閉じると画面をロックしてサスペンド (スリープ) します。',
+    suspend: '蓋を閉じるとサスペンド (スリープ) します。サスペンド前に画面をロックするかどうかは「サスペンドからの復帰時にロックしない」の設定によります。',
   };
   if (!confirm(`蓋を閉じたときの動作を「${labels[action]}」に設定しますか？\n${confirmTexts[action]}`)) return;
   setLidInputsDisabled(true);
@@ -4332,6 +4333,95 @@ async function setLidSwitch() {
       statusEl.textContent = `エラー: ${e.message}`;
     }
     refreshLidInputsDisabled();
+  }
+}
+
+// --- 設定: サスペンドからの復帰時にロックしない (antiX/acpid: LOCK_SCREEN) ---
+let suspendNoLockSupported = true;
+
+function setSuspendNoLockButtonsDisabled(disabled) {
+  const btnEnable = document.getElementById('btn-suspend-no-lock-enable');
+  const btnDisable = document.getElementById('btn-suspend-no-lock-disable');
+  if (btnEnable) btnEnable.disabled = disabled || !suspendNoLockSupported;
+  if (btnDisable) btnDisable.disabled = disabled || !suspendNoLockSupported;
+}
+
+async function loadSuspendNoLock() {
+  const badgeEl = document.getElementById('suspend-no-lock-badge');
+  const detailEl = document.getElementById('suspend-no-lock-detail');
+  const statusEl = document.getElementById('suspend-no-lock-status');
+  if (!badgeEl) return;
+  badgeEl.innerHTML = '<span class="badge badge-other">確認中...</span>';
+  if (detailEl) detailEl.textContent = '';
+  if (statusEl) { statusEl.className = 'status-msg'; statusEl.textContent = ''; }
+  try {
+    const resp = await fetch('/api/system/suspend-no-lock');
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    renderSuspendNoLock(data);
+  } catch (e) {
+    badgeEl.innerHTML = '<span class="badge badge-other">不明</span>';
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `状態取得エラー: ${e.message}`;
+    }
+  }
+}
+
+function renderSuspendNoLock(data) {
+  const badgeEl = document.getElementById('suspend-no-lock-badge');
+  const detailEl = document.getElementById('suspend-no-lock-detail');
+  if (!badgeEl) return;
+  suspendNoLockSupported = data.supported !== false;
+  if (!suspendNoLockSupported) {
+    badgeEl.innerHTML = '<span class="badge badge-other">非対応</span>';
+  } else if (data.enabled) {
+    badgeEl.innerHTML = '<span class="badge badge-active">ロックしない</span>';
+  } else {
+    badgeEl.innerHTML = '<span class="badge badge-other">ロックする</span>';
+  }
+  if (detailEl) detailEl.textContent = data.detail || '';
+  setSuspendNoLockButtonsDisabled(false);
+}
+
+async function setSuspendNoLock(enable) {
+  const statusEl = document.getElementById('suspend-no-lock-status');
+  if (!confirm(enable
+    ? 'サスペンドからの復帰時に画面をロックしないようにしますか？\n/etc/default/acpi-support の LOCK_SCREEN=false に設定します。蓋を閉じてサスペンドした場合、復帰時にパスワードなしで操作できるようになります。'
+    : 'サスペンド前に画面をロックするように戻しますか？\n/etc/default/acpi-support の LOCK_SCREEN=true に設定します。')) return;
+  setSuspendNoLockButtonsDisabled(true);
+  if (statusEl) {
+    statusEl.className = 'status-msg show info';
+    statusEl.innerHTML = '<span class="spinner"></span> 設定を適用中...';
+  }
+  try {
+    const resp = await fetch('/api/system/suspend-no-lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enable }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    if (data.success) {
+      renderSuspendNoLock(data);
+      if (statusEl) {
+        statusEl.className = 'status-msg show success';
+        statusEl.textContent = data.message || '設定を適用しました。';
+      }
+      showStatus(data.message || '設定を適用しました', 'success');
+    } else {
+      if (statusEl) {
+        statusEl.className = 'status-msg show error';
+        statusEl.textContent = data.message || '設定に失敗しました。';
+      }
+      if (data.detail) renderSuspendNoLock(data);
+    }
+  } catch (e) {
+    if (statusEl) {
+      statusEl.className = 'status-msg show error';
+      statusEl.textContent = `エラー: ${e.message}`;
+    }
+    setSuspendNoLockButtonsDisabled(false);
   }
 }
 

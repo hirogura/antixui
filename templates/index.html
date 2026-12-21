@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.6.8.1</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.6.8.2</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -955,7 +955,7 @@
               <span style="font-weight:600;">ノートPCで画面を閉じ時の動作を設定する</span>
               <span id="lid-switch-badge"><span class="badge badge-other">確認中...</span></span>
             </div>
-            <div class="muted" style="font-size:0.78rem;">ノートPCの蓋を閉じたときの動作を選択します。「何もしない」ではロックもスリープもしません。「ロックする」では画面をロックして消灯します。「シャットダウンする」では電源が切れます。「サスペンドする」では画面をロックしてスリープします。antiX/acpid では <code>/etc/acpi/lid-action.sh</code> と <code>/etc/default/acpi-support</code> の <code>LID_ACTION</code> に、systemd 環境では logind の <code>HandleLidSwitch</code> に反映します。</div>
+            <div class="muted" style="font-size:0.78rem;">ノートPCの蓋を閉じたときの動作を選択します。「何もしない」ではロックもスリープもしません。「ロックする」では画面をロックして消灯します。「シャットダウンする」では電源が切れます。「サスペンドする」ではスリープします (サスペンド前に画面をロックするかどうかは、次のカード「サスペンドからの復帰時にロックしない」の設定によります)。antiX/acpid では <code>/etc/acpi/lid-action.sh</code> と <code>/etc/default/acpi-support</code> の <code>LID_ACTION</code> に、systemd 環境では logind の <code>HandleLidSwitch</code> に反映します。</div>
             <div class="muted" id="lid-switch-detail" style="font-size:0.78rem;"></div>
             <div style="display:flex;gap:1.2rem;margin-top:0.6rem;flex-wrap:wrap;">
               <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">
@@ -976,6 +976,24 @@
         <div id="lid-switch-status" class="status-msg"></div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
           <button class="btn btn-primary" id="btn-lid-switch-apply" onclick="setLidSwitch()">この動作を設定する</button>
+        </div>
+      </div>
+
+      <div class="stat-card" style="margin-bottom:1rem;">
+        <div style="display:flex;gap:0.6rem;align-items:flex-start;padding:0.45rem 0;">
+          <div style="flex:1;">
+            <div style="display:flex;align-items:center;gap:0.5rem;">
+              <span style="font-weight:600;">サスペンドからの復帰時にロックしない</span>
+              <span id="suspend-no-lock-badge"><span class="badge badge-other">確認中...</span></span>
+            </div>
+            <div class="muted" style="font-size:0.78rem;">サスペンド前に画面をロックしないようにします (antiX/acpid の <code>/etc/default/acpi-support</code> の <code>LOCK_SCREEN=false</code> に設定します)。上のカードで蓋を閉じたときの動作を「サスペンドする」に設定している場合は、蓋を開けて復帰してもロック画面が表示されません (このカードではサスペンド自体は設定しません)。antiX/acpid 環境専用です。復帰時にパスワードなしで操作できるようになるため、セキュリティに注意してください。</div>
+            <div class="muted" id="suspend-no-lock-detail" style="font-size:0.78rem;"></div>
+          </div>
+        </div>
+        <div id="suspend-no-lock-status" class="status-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;">
+          <button class="btn btn-secondary" id="btn-suspend-no-lock-disable" onclick="setSuspendNoLock(false)">ロックするに戻す</button>
+          <button class="btn btn-primary" id="btn-suspend-no-lock-enable" onclick="setSuspendNoLock(true)">ロックしない</button>
         </div>
       </div>
 
