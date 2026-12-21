@@ -3215,6 +3215,7 @@ const APPS_INSTALL_DEFS = [
   { key: 'libreoffice', label: 'LibreOffice', desc: 'libreoffice + 日本語 language pack / help' },
   { key: 'vlc', label: 'VLC', desc: 'VLC メディアプレイヤー' },
   { key: 'ssh', label: 'SSH', desc: 'openssh-server を導入し sshd を有効化・起動' },
+  { key: 'spice_vdagent', label: 'spice-vdagent', desc: 'VMゲスト用エージェント (VNC/SPICEのクリップボード同期・解像度追従)' },
   { key: 'japanese', label: '日本語入力 (IBus+Mozc)', desc: 'ibus / ibus-mozc / 日本語フォントを導入し desktop-session に設定 (要再起動)' },
   { key: 'trayfix', label: 'antiXアップデータ後の日本語入力修復', desc: 'antiXアップデータ後に消える日本語入力/スピーカーアイコンを修復する同梱スクリプトを実行 (startup 修正 + 現在のセッション復旧)' },
   { key: 'trashfix', label: 'ゴミ箱のエラー解消', desc: 'デスクトップのゴミ箱アイコンの起動エラーを解消する (trash.desktop の Exec を zzzfm に変更)' },
@@ -3522,6 +3523,10 @@ function buildAppInstallScript(keys) {
     ssh: [
       "echo '==> SSH を設定します'",
       "sudo apt-get install -y openssh-server && sudo ln -sfn /etc/sv/ssh /etc/service/ssh && sudo env SVDIR=/etc/service sv start ssh"
+    ],
+    spice_vdagent: [
+      "echo '==> spice-vdagent をインストールします'",
+      "sudo apt-get install -y spice-vdagent && (sudo update-rc.d spice-vdagent defaults || true) && sudo mkdir -p /run/spice-vdagentd && (pgrep -x spice-vdagentd >/dev/null || sudo spice-vdagentd || true)"
     ],
     japanese: [
       "echo '==> 日本語入力 (IBus+Mozc) を設定します'",

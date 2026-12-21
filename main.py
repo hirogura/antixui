@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="6.8.5")
+app = FastAPI(title="antiX-UI", version="6.8.6")
 
 
 @app.middleware("http")
@@ -4228,7 +4228,7 @@ async def timeshift_delete(req: Request):
 # ============================================================
 # cachy-UI の実装を参考に antiX-UI 用に作成。
 # パッケージ操作は Ubuntu/Debian 向けの apt に置き換えている。
-APP_INSTALL_KEYS = ("chrome", "edge", "thunderbird", "libreoffice", "vlc", "ssh", "japanese", "trayfix", "trashfix", "libreoffice_ja", "conky_off", "numlockx")
+APP_INSTALL_KEYS = ("chrome", "edge", "thunderbird", "libreoffice", "vlc", "ssh", "spice_vdagent", "japanese", "trayfix", "trashfix", "libreoffice_ja", "conky_off", "numlockx")
 
 APP_LABELS: dict[str, str] = {
     "chrome": "Google Chrome",
@@ -4237,6 +4237,7 @@ APP_LABELS: dict[str, str] = {
     "libreoffice": "LibreOffice",
     "vlc": "VLC",
     "ssh": "SSH",
+    "spice_vdagent": "spice-vdagent",
     "japanese": "日本語入力 (IBus+Mozc)",
     "numlockx": "NumLock 有効化",
     "trayfix": "antiXアップデータ後の日本語入力修復",
@@ -4290,6 +4291,8 @@ async def _check_app_status() -> dict:
         "installed": q_ssh["installed"] or ssh_enabled or ssh_active,
         "detail": ("enabled" if ssh_enabled else "disabled") + " / " + ("active" if ssh_active else "inactive"),
     }
+
+    status["spice_vdagent"] = await _dpkg_installed_status("spice-vdagent")
 
     # antiX 初期設定系 (記事 https://hirogura.com/post/75470 対応)
     status["japanese"] = await _dpkg_installed_status("ibus-mozc")
@@ -4451,6 +4454,16 @@ async def _install_single_app(key: str) -> dict:
         if not ok:
             logs.append("エラー: " + (r.get("stderr") or "ssh の有効化に失敗しました"))
         return {"success": ok, "output": "\n".join(logs)[-3000:]}
+    elif key == "spice_vdagent":
+        if not await _step(_sudo("apt-get install -y spice-vdagent"), timeout=1800):
+            return {"success": False, "output": "\n".join(logs)[-3000:]}
+        # antiX (runit) 向けパッケージは init.d スクリプト同梱。
+        # 起動時有効化とデーモン起動はベストエフォート
+        # (ユーザーセッション側エージェントは /etc/xdg/autostart 経由でログイン時に自動起動する)
+        await _step(_sudo("update-rc.d spice-vdagent defaults"), timeout=120)
+        await _step(_sudo("mkdir -p /run/spice-vdagentd"), timeout=30)
+        await _step("pgrep -x spice-vdagentd >/dev/null || " + _sudo("spice-vdagentd"), timeout=30)
+        return {"success": True, "output": "\n".join(logs)[-3000:]}
     elif key == "japanese":
         # 記事の手順: ibus/mozc + 日本語フォント + desktop-session への環境変数と自動起動
         if not await _step(_sudo("apt-get install -y ibus ibus-mozc ibus-gtk ibus-gtk3 ibus-gtk4 fonts-noto-cjk"), timeout=1800):
