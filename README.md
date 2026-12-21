@@ -1,6 +1,6 @@
 # antiX-UI
 
-Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v.6.8.3**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール **antiX Linux専用版** (現在のバージョン: **v.6.8.4**)。Tailscale内のHTTPS経由でアクセス可能です。
 
 ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ubuntu-UI → antiX-UI) で、antiX Linux 26 (Debian trixie + 初期化システム runit) 向けに移植したものです。
 
@@ -25,7 +25,7 @@ ubuntu-UI (https://github.com/hirogura/ubuntuui) の後継系譜 (serv-UI → ub
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。`/diskmanager/` プロキシ経由で埋め込み表示 |
 | GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、antiX ISOダウンロード (SourceForge から選択して `/iso` へダウンロード、進捗・キャンセル対応)、次回起動時のみGRUBメニューを表示 (復元は runit の rc-local.d フックを使用)、GRUBメニューの表示時間 (GRUB_TIMEOUT) の変更。ISOは `/iso` 内を検索します。「/iso 状態」カードでは /iso パーティションと ISO ファイルの状態を表示し、同梱の antix-resize でパーティション作成の計画確認/作成予約を行えます。Clonezilla のセットアップ関連 (検出表示/セットアップ/最新版ISO取得/解除) は「バックアップ/復元」タブの Clonezilla セットアップカードにまとめています |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページにプロキシ経由で埋め込み表示（別ポート不要） |
-| リモート操作 | noVNC (x11vnc) でこのPCの実画面 (デスクトップ :0) をブラウザタブ内に埋め込み表示・操作可能。セットアップボタンからパッケージ導入・runitサービス登録・Tailscale Serve (HTTPS:6081) 公開まで自動で行います (旧 SelfRDP/IronRDP と xrdp 管理は廃止)。「半角/全角」ボタンで noVNC へ `XK_Zenkaku_Hankaku` (0xff2a) の keysym を postMessage で渡し、接続先の IME を切り替えます (iframe は :6081 の別オリジンのため、受け側は同一ホストの親フレームからの送信も受け付ける。既存の導入環境では次回のセットアップ実行時に受け側も更新されます) |
+| リモート操作 | noVNC (x11vnc) でこのPCの実画面 (デスクトップ :0) をブラウザタブ内に埋め込み表示・操作可能。セットアップボタンからパッケージ導入・runitサービス登録・Tailscale Serve (HTTPS:6081) 公開まで自動で行います (旧 SelfRDP/IronRDP と xrdp 管理は廃止)。「半角/全角」ボタンで noVNC へ `XK_Zenkaku_Hankaku` (0xff2a) の keysym を postMessage で渡し、接続先の IME を切り替えます (iframe は :6081 の別オリジンのため、受け側は同一ホストの親フレームからの送信も受け付ける。旧受け側が入っている導入環境では、「リモート操作」ページを開いた時点で受け側が自動移行されます) |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロードにも対応。Clonezilla セットアップカードでは、antix-clonezilla 同梱スクリプトによる検出表示・セットアップ・最新版ISO取得・解除と、手動起動エントリ/ヘルパーの設置状態表示を行えます |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外設定、cronスケジュール設定。導入もWebから実施可能 |
 | アプリ/設定 | Google Chrome (IceWM ツールバー登録を含む) / Edge / Thunderbird / LibreOffice / VLC / SSH のインストール、日本語入力 (IBus+Mozc+フォント) の設定、その直下の antiXアップデータ後の日本語入力修復 (ibus/音量アイコン消え対策の同梱スクリプト)、ゴミ箱のエラー解消、LibreOffice 日本語化、Conkyを起動しない設定、NumLock有効化、Bing壁紙 (feh/zzzfm、ログイン時も維持されるよう wallpaper-list.conf 等の保存先へも反映)、デスクトップショートカット (Chrome/Calc/Writer/Impress/シャットダウン/再起動/サスペンド/Wi-Fi設定)、Ventoy-UI の導入・起動、ノートPCで画面を閉じたときの動作設定 (何もしない / ロックする / シャットダウンする / サスペンドする。acpid の場合は `lid-action.sh` + `LID_ACTION`、systemd の場合は `HandleLidSwitch`)、サスペンドからの復帰時にロックしない設定 (`LOCK_SCREEN=false`、antiX/acpid専用。蓋閉じサスペンド自体は設定しない)、電源ボタンを押したときの動作設定 (シャットダウン / サスペンド / メニューを表示する。acpid の場合は `/etc/acpi/powerbtn.sh` + `/etc/default/acpi-support` の `POWERBTN_ACTION`、systemd の場合は logind の `HandlePowerKey`。「メニューを表示する」は acpid のみで、ログイン中のセッションにセッション終了メニューを表示する)、起動時のudev-settle待ち短縮 (QEMU/KVMのRTC tickタイムアウト対策、85-hwclock.rules を空ファイルで上書きし削除で戻せる)、SSHセキュリティ (Tailnet内限定 / 無効化) |

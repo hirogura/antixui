@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="6.8.3")
+app = FastAPI(title="antiX-UI", version="6.8.4")
 
 
 @app.middleware("http")
@@ -6051,6 +6051,11 @@ async def opencode_vnc_screen_status():
                   and await asyncio.to_thread(_vnc_rfb_reachable_sync))
     url = None
     if installed:
+        # v.6.8.3 以前の受け側 (同一オリジンのみ許可) では、別ポートで埋め込む
+        # 「リモート操作」ページの親画面からの「半角/全角」送信が弾かれる。
+        # セットアップを再実行しなくても直るよう、状態確認のたびに移行も
+        # 確認する (移行済みならファイルを読んで即返るだけ)。
+        await _ensure_novnc_sendkey_receiver()
         base = await _tailscale_https_url(VNC_SERVE_PORT)
         url = f"{base}{VNC_SCREEN_NAME}" if base else f"http://127.0.0.1:{VNC_SERVE_PORT}/{VNC_SCREEN_NAME}"
     return {"success": True, "installed": installed, "active": active, "url": url}
