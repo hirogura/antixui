@@ -162,6 +162,7 @@ touch /run/antix-isopart.started 2>/dev/null
 ATTEMPTS=0
 while IFS='=' read -r _k _v; do
 	case "${_k}" in
+		PTTYPE) PTTYPE="$_v" ;;
 		ROOT_UUID) ROOT_UUID="$_v" ;;
 		DISK) DISK="$_v" ;;
 		ROOT_PART) ROOT_PART="$_v" ;;
@@ -207,6 +208,14 @@ CUR_SECTORS=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/size" 2>/dev/null)
 is_num "${CUR_START}" && is_num "${CUR_SECTORS}" || fail_before_change "現在サイズを取得できません"
 [ "${CUR_START}" = "${ROOT_START}" ] || fail_before_change "ルート開始位置が想定と違います ${CUR_START} != ${ROOT_START}"
 
+# テーブル形式 (gpt / dos=MBR) の取り違え防止。job に PTTYPE が無い旧形式では省略する
+case "${PTTYPE:-}" in
+	gpt|dos)
+		_cur_pt=$("${SFDISK:-sfdisk}" -d "${DISK}" 2>/dev/null | sed -n 's/^label:[[:space:]]*//p' | head -n 1)
+		[ "${_cur_pt}" = "${PTTYPE}" ] || fail_before_change "パーティションテーブル種別が想定と違います job=${PTTYPE} actual=${_cur_pt:-unknown}"
+		;;
+esac
+
 logmsg "job を検出しました (attempt ${ATTEMPTS}): root ${ROOT_NEW_BLOCKS} blocks / iso start=${ISO_START} sectors=${ISO_SECTORS}"
 unmount_job
 
@@ -248,6 +257,8 @@ fi
 partprobe "${DISK}" >/dev/null 2>&1 || true
 
 # ---- 3. 後半パーティションを作成 (テーブルに無ければ) ----
+# MBR (dos) では name= は無視される (パーティション名の概念が無い) が、
+# type=linux (83) の基本パーティションとして作成でき、FSラベル iso はステップ4で付ける
 if ! "${SFDISK}" -d "${DISK}" 2>/dev/null | grep -Eq "start=[[:space:]]*${ISO_START},"; then
 	CHANGED=1
 	logmsg "ISO パーティションを作成中 (start=${ISO_START} size=${ISO_SECTORS})..."

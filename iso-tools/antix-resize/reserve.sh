@@ -132,7 +132,12 @@ main() {
     DISK_SECTORS=$(cat "/sys/block/$DISK_NAME/size")
     SECTOR_SIZE=$(cat "/sys/block/$DISK_NAME/queue/logical_block_size" 2>/dev/null || echo 512)
     PTTYPE=$(lsblk -ndo PTTYPE "$DISK" | head -1)
-    [[ "$PTTYPE" == "gpt" ]] || die "GPT 以外のディスクは対象外です (PTTYPE=$PTTYPE)"
+    # 起動方式 (UEFI/BIOS) ではなくパーティションテーブル形式で判定する。
+    # BIOS (legacy) 起動の典型である MBR (dos) も、GPT と同じ手順で縮小/作成できる。
+    [[ "$PTTYPE" == "gpt" || "$PTTYPE" == "dos" ]] || die "GPT / MBR (dos) 以外のディスクは対象外です (PTTYPE=$PTTYPE)"
+    if [[ "$PTTYPE" == "dos" && $ROOT_PART -gt 4 ]]; then
+        die "MBR (BIOS) 環境では論理パーティション ($ROOT_PART) のルートは対象外です (拡張パーティションの再計算が必要なため未対応)。基本パーティション (1-4) のルートで実行してください"
+    fi
     BLOCK_SIZE=$(stat -f -c %S /)
 
     # ルートがディスク最後のパーティションであること (開始順ではなく終端順)
@@ -148,6 +153,22 @@ main() {
         die "ラベル「$ISO_LABEL」のパーティションが既に存在します"
     fi
 
+    # ISO パーティション番号は空き番号の最小 (sfdisk --append も同じ付け方をする)
+    local -A used_parts=()
+    local qdir qname qnum
+    for qdir in /sys/block/$DISK_NAME/*/; do
+        [[ -f "$qdir/size" && -f "$qdir/start" ]] || continue
+        qname=$(basename "$qdir")
+        qnum="${qname#$DISK_NAME}"; qnum="${qnum#p}"
+        [[ "$qnum" =~ ^[0-9]+$ ]] && used_parts[$qnum]=1
+    done
+    local ISO_PART=1
+    while [[ -n "${used_parts[$ISO_PART]:-}" ]]; do ISO_PART=$((ISO_PART + 1)); done
+    if [[ "$PTTYPE" == "dos" ]]; then
+        # MBR の基本パーティションは 1-4 のみ。論理パーティションへの作成は未対応
+        ((ISO_PART <= 4)) || die "MBR の基本パーティション (1-4) が埋まっています。空きスロットが無いため ISO パーティションを作成できません"
+    fi
+
     # swap ファイル検出 (この VM は /swap/swap 2GiB)
     local SWAP_SRC=""
     SWAP_SRC=$(awk '$3 == "swap" && $1 ~ /^\// && $1 !~ /^\/dev\// {print $1; exit}' /etc/fstab 2>/dev/null || true)
@@ -161,7 +182,11 @@ main() {
     local ROOT_NEW_BYTES=$((ROOT_NEW_SECTORS * SECTOR_SIZE))
     local ROOT_NEW_BLOCKS=$((ROOT_NEW_BYTES / BLOCK_SIZE))
     ((ROOT_NEW_SECTORS > 0)) || die "ISO サイズが大きすぎます"
-    ((ISO_END <= DISK_SECTORS - 34)) || die "ディスク後端 (GPT バックアップ領域) に収まりません"
+    if [[ "$PTTYPE" == "gpt" ]]; then
+        ((ISO_END <= DISK_SECTORS - 34)) || die "ディスク後端 (GPT バックアップ領域) に収まりません"
+    else
+        ((ISO_END <= DISK_SECTORS - 1)) || die "ディスク後端に収まりません"
+    fi
 
     # swap ファイルを落とす場合のみ、見積もる前に削除する (明示オプション時だけ)
     if ((drop_swap)) && [[ -n "$SWAP_SRC" && -f "$SWAP_SRC" ]]; then
@@ -204,7 +229,7 @@ main() {
 
     echo
     echo "===== 予約内容 (次回起動時に initramfs で実行) ====="
-    echo "ディスク          : $DISK ($(human $((DISK_SECTORS * SECTOR_SIZE))))"
+    echo "ディスク          : $DISK ($(human $((DISK_SECTORS * SECTOR_SIZE))), $PTTYPE)"
     echo "縮小するルート     : $ROOT_SRC (ext4, UUID=$ROOT_UUID)"
     echo "  現在              : $(human $((ROOT_SECTORS * SECTOR_SIZE)))"
     echo "  縮小後            : $(human $ROOT_NEW_BYTES) (${ROOT_NEW_BLOCKS} blocks)"
@@ -278,20 +303,10 @@ main() {
     ((ok == 1)) || die "initramfs の検証に失敗しました。job は書きません (まずフックを確認してください)"
 
     # ---------- job を記録 (最後に書く: ここから先は次回起動で自動実行) ----------
-    # ISO パーティション番号は空き番号の最小 (ルート番号+1 が空きとは限らない)
-    local -A used_parts=()
-    local qdir qname qnum
-    for qdir in /sys/block/$DISK_NAME/*/; do
-        [[ -f "$qdir/size" && -f "$qdir/start" ]] || continue
-        qname=$(basename "$qdir")
-        qnum="${qname#$DISK_NAME}"; qnum="${qnum#p}"
-        [[ "$qnum" =~ ^[0-9]+$ ]] && used_parts[$qnum]=1
-    done
-    local ISO_PART=1
-    while [[ -n "${used_parts[$ISO_PART]:-}" ]]; do ISO_PART=$((ISO_PART + 1)); done
     cat > "$JOB_FILE.tmp" <<EOF
 VERSION=1
 ATTEMPTS=0
+PTTYPE=$PTTYPE
 ROOT_UUID=$ROOT_UUID
 DISK=$DISK
 ROOT_PART=$ROOT_PART
