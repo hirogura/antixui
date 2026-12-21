@@ -48,7 +48,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="antiX-UI", version="6.8.0")
+app = FastAPI(title="antiX-UI", version="6.8.1")
 
 
 @app.middleware("http")
@@ -4631,6 +4631,7 @@ SHORTCUT_DEFS: dict[str, dict] = {
     "wifi-settings": {"label": "Wi-Fi設定", "name": "Wi-Fi設定", "comment": "無線LANの設定", "exec_line": "cmst", "icon": "preferences-system-network", "categories": "Settings;", "candidates": ["cmst.desktop"]},
     "shutdown": {"label": "シャットダウン", "candidates": []},
     "reboot": {"label": "再起動", "candidates": []},
+    "suspend": {"label": "サスペンド", "candidates": []},
 }
 
 # 元の .desktop が無い生成ショートカット (記事の手順: desktop-session-exit 使用)
@@ -4640,6 +4641,9 @@ SHORTCUT_GENERATED: dict[str, str] = {
     ),
     "reboot": (
         "[Desktop Entry]\nType=Application\nName=再起動\nComment=システムの再起動\nExec=desktop-session-exit --reboot\nIcon=system-reboot\nTerminal=false\nCategories=System;\n"
+    ),
+    "suspend": (
+        "[Desktop Entry]\nType=Application\nName=サスペンド\nComment=システムのサスペンド\nExec=desktop-session-exit --suspend\nIcon=system-suspend\nTerminal=false\nCategories=System;\n"
     ),
 }
 SHORTCUT_APPDIRS = [
