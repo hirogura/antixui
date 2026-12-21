@@ -4168,6 +4168,8 @@ function showRemoteVncFrame() {
   if (frame.getAttribute('src') !== url) frame.setAttribute('src', url);
   const zenkakuBtn = document.getElementById('btn-remote-vnc-zenkaku');
   if (zenkakuBtn) zenkakuBtn.disabled = false;
+  const disconnectBtn = document.getElementById('btn-remote-vnc-disconnect');
+  if (disconnectBtn) disconnectBtn.disabled = false;
 }
 
 async function loadRemoteDesktopPage() {
@@ -4194,6 +4196,8 @@ async function loadRemoteDesktopPage() {
     } else {
       const zenkakuBtn = document.getElementById('btn-remote-vnc-zenkaku');
       if (zenkakuBtn) zenkakuBtn.disabled = true;
+      const disconnectBtn = document.getElementById('btn-remote-vnc-disconnect');
+      if (disconnectBtn) disconnectBtn.disabled = true;
     }
   } catch (e) {
     if (badge) badge.innerHTML = '<span class="badge badge-other">確認エラー</span>';
@@ -4222,6 +4226,21 @@ async function setupRemoteVnc() {
 
 function openRemoteVnc() {
   window.open(remoteVncUrl(), '_blank');
+}
+
+// 「切断」ボタン: 埋め込み中の noVNC を切り離す (debian-UI のリモート操作と同じ方式)。
+// VNC サーバー自体は止めない (次回の表示を速くするため起動したままにする)。
+// 再接続は右上の「更新」ボタン (タブを開き直しても可) で、状態確認後にフレームを再表示する。
+function disconnectRemoteVnc() {
+  const wrap = document.getElementById('remote-vnc-frame-wrap');
+  const frame = document.getElementById('remote-vnc-frame');
+  if (frame) frame.setAttribute('src', 'about:blank');
+  if (wrap) wrap.style.display = 'none';
+  const disconnectBtn = document.getElementById('btn-remote-vnc-disconnect');
+  if (disconnectBtn) disconnectBtn.disabled = true;
+  const zenkakuBtn = document.getElementById('btn-remote-vnc-zenkaku');
+  if (zenkakuBtn) zenkakuBtn.disabled = true;
+  setRemoteVncStatus('VNCを切断しました（VNCサーバー自体は次回の接続を速くするため起動したままです。再接続は右上の「更新」を押してください）', 'info');
 }
 
 // 「半角/全角」ボタン: noVNC (iframe) へ postMessage で XK_Zenkaku_Hankaku

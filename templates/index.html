@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">antiX-UI<span class="logo-version">v.6.8.4</span></span>
+        <span class="logo-text">antiX-UI<span class="logo-version">v.6.8.5</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -305,6 +305,7 @@
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;">
           <button class="btn btn-secondary" id="btn-remote-vnc-setup" onclick="setupRemoteVnc()">セットアップする</button>
           <button class="btn btn-secondary" id="btn-remote-vnc-zenkaku" onclick="sendRemoteVncZenkakuHankaku()" title="IMEのオン/オフ (半角/全角キー)" disabled>半角/全角</button>
+          <button class="btn btn-secondary" id="btn-remote-vnc-disconnect" onclick="disconnectRemoteVnc()" disabled>切断</button>
           <button class="btn btn-primary" id="btn-remote-vnc-open" onclick="openRemoteVnc()">画面を開く</button>
         </div>
       </div>
